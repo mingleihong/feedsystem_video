@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"feedsystem_video_go/internal/config"
-	"log"
 	"strconv"
 	"time"
 
@@ -74,25 +73,25 @@ func DeclareTopic(ch *amqp.Channel, exchange string, queue string, bindingKey st
 		false,
 		false,
 		false,
-		amqp.Table{"x-dead-letter-exchange": DLXExchange},
+		amqp.Table{
+			"x-dead-letter-exchange":    DLXExchange,
+			"x-dead-letter-routing-key": deadLetterQueueName(queue),
+		},
 	)
 	if err != nil {
 		return err
 	}
 
-	if err := ch.QueueBind(
+	if err := DeclareDLX(ch, q.Name); err != nil {
+		return err
+	}
+	return ch.QueueBind(
 		q.Name,
 		bindingKey,
 		exchange,
 		false,
 		nil,
-	); err != nil {
-		return err
-	}
-	if err := DeclareDLX(ch, queue); err != nil {
-		log.Printf("DLX declare failed for %s: %v", queue, err)
-	}
-	return nil
+	)
 }
 
 func PublishJSON(ctx context.Context, ch *amqp.Channel, exchange string, routingKey string, payload any) error {

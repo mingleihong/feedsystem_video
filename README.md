@@ -33,6 +33,43 @@ docker compose up -d --build
 
 Docker Compose 会读取 `.env`，缺省使用 `feedsystem-dev-secret-key`。生产环境请修改 `JWT_SECRET`。
 
+### 迁移旧的 RabbitMQ 死信绑定
+
+使用全新 RabbitMQ 数据卷时，启动过程会直接创建精确绑定，可以跳过本节。已有部署需要在维护窗口重建业务队列，让 RabbitMQ 接受新的队列参数。先构建新镜像，暂停发布入口并让消费者处理完积压。
+
+```bash
+docker compose build backend worker
+docker compose exec -T rabbitmq rabbitmqctl list_queues -p / \
+  name consumers messages_ready messages_unacknowledged
+```
+
+确认下面列出的业务队列没有待投递或未确认的消息，再停止 `backend` 和 `worker`，并重跑队列检查。消费者数量也归零后才执行重建。已有 `.dlx` 队列及其消息会保留。
+
+```bash
+docker compose stop backend worker
+docker compose exec -T rabbitmq rabbitmqctl list_queues -p / \
+  name consumers messages_ready messages_unacknowledged
+```
+
+```bash
+(
+  set -e
+  for queue in social.events like.events comment.events video.popularity.events \
+    notification.social notification.like notification.comment video.timeline.update.queue; do
+    docker compose exec -T rabbitmq rabbitmqctl delete_queue -p / \
+      "$queue" --if-empty --if-unused
+  done
+  docker compose up -d --no-deps backend worker
+)
+```
+
+启动后检查 `dlx.events` 的绑定。确认每个 `.dlx` 队列都已用自己的队列名作为绑定键，再到 RabbitMQ 管理台的 **Exchanges → dlx.events → Bindings**，对旧的 `#` 绑定执行 **Unbind**。解绑完成后即可恢复发布入口。
+
+```bash
+docker compose exec -T rabbitmq rabbitmqctl list_bindings -p / \
+  source_name destination_name routing_key | awk '$1 == "dlx.events"'
+```
+
 ## 脚本启动
 
 ```bash
