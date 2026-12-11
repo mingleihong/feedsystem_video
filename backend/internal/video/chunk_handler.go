@@ -2,6 +2,7 @@ package video
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -68,6 +69,14 @@ func (h *ChunkUploadHandler) accountID(c *gin.Context) (uint, bool) {
 
 func (h *ChunkUploadHandler) sessionKey(accountID uint, uploadID string) string {
 	return h.cache.Key("r2_video_upload:%d:%s", accountID, uploadID)
+}
+
+func newVideoObjectKey(accountID uint) (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", fmt.Errorf("rand.Read: %w", err)
+	}
+	return fmt.Sprintf("videos/%d/%s/%s.mp4", accountID, time.Now().UTC().Format("20060102"), hex.EncodeToString(id[:])), nil
 }
 
 func (h *ChunkUploadHandler) getSession(ctx context.Context, key string) (chunkUploadSession, error) {

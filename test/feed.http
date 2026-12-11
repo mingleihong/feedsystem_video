@@ -1,0 +1,23 @@
+@host = http://140.143.184.203:5173/api
+@limit = 10
+
+### 最新视频 · 第一页
+# @name listLatest
+POST {{host}}/feed/listLatest
+Content-Type: application/json
+
+{
+  "limit": {{limit}},
+  "latest_time": 0
+}
+
+### 最新视频 · 第二页
+# 先发送第一页请求，返回 has_more 为 true 时再发送本请求。
+# @name listLatestNextPage
+POST {{host}}/feed/listLatest
+Content-Type: application/json
+
+{
+  "limit": {{limit}},
+  "latest_time": {{listLatest.response.body.$.next_time}}
+}

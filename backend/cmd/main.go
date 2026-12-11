@@ -39,7 +39,7 @@ func main() {
 
 	r2, err := storage.NewR2(cfg.R2)
 	if err != nil {
-		log.Printf("R2 video upload disabled: %v", err)
+		log.Printf("R2 media uploads disabled: %v", err)
 	}
 
 	// 连接数据库

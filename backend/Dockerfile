@@ -43,7 +43,6 @@ FROM alpine:3.21 AS base
 RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -s /sbin/nologin app
 WORKDIR /app
 COPY --from=source /src/backend/configs ./configs
-RUN mkdir -p ./.run/uploads && chown -R app:app /app
 USER app
 
 FROM base AS api

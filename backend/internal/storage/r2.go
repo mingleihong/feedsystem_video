@@ -107,13 +107,13 @@ func (r *R2) PublicURL(key string) string {
 	return r.publicURL + "/" + key
 }
 
-func (r *R2) PutVideo(ctx context.Context, key string, body io.Reader, size int64) error {
+func (r *R2) PutObject(ctx context.Context, key string, body io.Reader, size int64, contentType string) error {
 	_, err := r.client.PutObject(ctx, &s3.PutObjectInput{
 		Bucket:        aws.String(r.bucket),
 		Key:           aws.String(key),
 		Body:          body,
 		ContentLength: aws.Int64(size),
-		ContentType:   aws.String("video/mp4"),
+		ContentType:   aws.String(contentType),
 	})
 	return err
 }

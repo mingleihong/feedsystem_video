@@ -1,18 +1,13 @@
 package account
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path"
-	"path/filepath"
-	"strconv"
-	"strings"
 
 	"feedsystem_video_go/internal/apierror"
+	"feedsystem_video_go/internal/storage"
+	"feedsystem_video_go/internal/upload"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -20,10 +15,11 @@ import (
 
 type AccountHandler struct {
 	accountService *AccountService
+	storage        *storage.R2
 }
 
-func NewAccountHandler(accountService *AccountService) *AccountHandler {
-	return &AccountHandler{accountService: accountService}
+func NewAccountHandler(accountService *AccountService, r2 *storage.R2) *AccountHandler {
+	return &AccountHandler{accountService: accountService, storage: r2}
 }
 func (h *AccountHandler) CreateAccount(c *gin.Context) {
 	var req CreateAccountRequest
@@ -151,41 +147,15 @@ func (h *AccountHandler) UploadAvatar(c *gin.Context) {
 		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 		return
 	}
-	f, err := c.FormFile("file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing file"})
+	if h.storage == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 image storage is unavailable"})
 		return
 	}
-	const maxSize = 10 << 20
-	if f.Size <= 0 || f.Size > maxSize {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file size"})
+
+	avatarURL, ok := upload.Image(c, h.storage, fmt.Sprintf("avatars/%d", accountID))
+	if !ok {
 		return
 	}
-	ext := strings.ToLower(filepath.Ext(f.Filename))
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp":
-	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "only .jpg/.jpeg/.png/.webp allowed"})
-		return
-	}
-	dir := filepath.Join(".run", "uploads", "avatars", strconv.FormatUint(uint64(accountID), 10))
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	filename, err := randHex(16)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	filename = filename + ext
-	absPath := filepath.Join(dir, filename)
-	if err := c.SaveUploadedFile(f, absPath); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	urlPath := path.Join("/static", "avatars", strconv.FormatUint(uint64(accountID), 10), filename)
-	avatarURL := buildAbsoluteURL(c, urlPath)
 	if err := h.accountService.UpdateAvatar(c.Request.Context(), accountID, avatarURL); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -223,25 +193,6 @@ func (h *AccountHandler) Refresh(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, LoginResponse{Token: newToken, AccountID: accountID, Username: username})
-}
-
-func randHex(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("rand.Read: %w", err)
-	}
-	return hex.EncodeToString(b), nil
-}
-
-func buildAbsoluteURL(c *gin.Context, p string) string {
-	scheme := "http"
-	if c.Request.TLS != nil {
-		scheme = "https"
-	}
-	if xf := c.GetHeader("X-Forwarded-Proto"); xf != "" {
-		scheme = xf
-	}
-	return fmt.Sprintf("%s://%s%s", scheme, c.Request.Host, p)
 }
 
 func getAccountID(c *gin.Context) (uint, error) {

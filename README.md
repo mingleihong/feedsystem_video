@@ -11,7 +11,7 @@
 | 模块 | 功能 |
 |------|------|
 | 账号 | 注册、登录、Refresh Token、改名、改密、登出、头像上传、个人简介、主页统计 |
-| 视频 | 普通上传、5MB 分片上传、断点续传、封面上传、发布、作者作品、详情缓存、#话题标签 |
+| 视频 | R2 分片直传（5 MiB）、断点续传、封面上传、发布、作者作品、详情缓存、#话题标签 |
 | 点赞 | 点赞、取消点赞、是否已赞、已赞列表、RabbitMQ 异步落库、热度更新、SSE 通知 |
 | 评论 | 发布、删除、列表、@username 提及通知、RabbitMQ 异步落库、热度更新 |
 | 关注 | 关注、取关、粉丝列表、关注列表、粉丝/关注计数、SSE 通知 |
@@ -21,6 +21,8 @@
 | 工程 | Docker Compose、`start.sh`、API/Worker 拆分运行、限流、pprof、健康检查 |
 
 ## Docker Compose 一键启动
+
+在仓库根目录将 `.env.example` 复制为 `.env`，填写 R2 配置。部署到服务器时，为实际访问前端的域名配置[存储桶 CORS](#r2-视频上传)，并启用 `R2_PUBLIC_URL` 对应的公开访问地址。
 
 ```bash
 docker compose up -d --build
@@ -32,6 +34,8 @@ docker compose up -d --build
 - RabbitMQ 管理台：`http://localhost:15672`（`admin` / `password123`）
 
 Docker Compose 会读取 `.env`，缺省使用 `feedsystem-dev-secret-key`。生产环境请修改 `JWT_SECRET`。
+
+如果复用含有 `/static/` 媒体链接的旧库，升级前需将对应文件迁移到 R2，并更新数据库中的媒体 URL。
 
 ### 迁移旧的 RabbitMQ 死信绑定
 
@@ -124,15 +128,14 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | POST | `/getProfile` | 否 | 用户主页（视频数/获赞/粉丝数） |
 | POST | `/logout` | JWT | 登出（同时失效双 token） |
 | POST | `/rename` | JWT | 改名 |
-| POST | `/uploadAvatar` | JWT | 上传头像（jpg/png/webp，≤10MB） |
+| POST | `/uploadAvatar` | JWT | 上传头像到 R2 并更新个人资料（JPEG/PNG/WebP，≤10 MiB） |
 | POST | `/updateProfile` | JWT | 更新简介/头像 |
 
 ### 视频 `/video`
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
 | POST | `/publish` | JWT | 发布视频（自动提取 #话题） |
-| POST | `/uploadVideo` | JWT | 兼容整文件上传，MP4（≤200 MiB）由后端写入 R2 |
-| POST | `/uploadCover` | JWT | 上传封面（jpg/png/webp，≤10MB） |
+| POST | `/uploadCover` | JWT | 上传封面到 R2，返回公开 URL（JPEG/PNG/WebP，≤10 MiB） |
 | POST | `/chunk/init` | JWT | 创建或恢复 R2 分片任务，签发缺失分片的 PUT URL |
 | POST | `/chunk/status` | JWT | 通过 R2 ListParts 查询进度，为缺失分片重新签名 |
 | POST | `/chunk/complete` | JWT | 校验并合并 R2 分片，返回 `play_url` |
@@ -203,11 +206,15 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | `RABBITMQ_USER` / `RABBITMQ_PASS` | `admin` / `password123` | RabbitMQ 账号 |
 | `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | — | 对目标存储桶有对象读写权限的 R2 S3 凭据 |
 | `R2_BUCKET` / `R2_ENDPOINT` | — | 存储桶名称和账户的 HTTPS S3 API endpoint |
-| `R2_PUBLIC_URL` | — | 存储桶的公开播放地址，支持 HTTPS URL 或主机名 |
+| `R2_PUBLIC_URL` | — | 视频、封面和头像共用的公开访问地址，支持 HTTPS URL 或主机名 |
 
 将 `.env.example` 复制为与 `docker-compose.yml` 同级的 `.env`。从 `backend/` 本地启动 API 或 Worker 时也读取这份文件。进程已有的环境变量优先于 `.env`，环境变量再覆盖 YAML 配置。
 
 R2 对应 YAML 的 `r2` 节，字段为 `endpoint`、`bucket`、`access_key_id`、`secret_access_key` 和 `public_url`。R2 凭据填写在根目录 `.env` 的 `R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY` 中。
+
+### R2 图片上传
+
+头像和封面沿用 multipart 表单的 `file` 字段。后端校验图片类型和大小，然后将文件写入同一个 R2 存储桶。头像上传会将 `avatar_url` 保存到个人资料，封面上传返回 `url` 和 `cover_url`，供发布视频时使用。
 
 ### R2 视频上传
 
@@ -232,6 +239,6 @@ Redis 保存上传会话 24 小时。同一账号重新选择同一文件可以�
 
 - `GET /healthz` 返回后端健康状态。
 - 本地配置默认开启 pprof：API `localhost:6060`，Worker `localhost:6061`。
-- 头像、封面和已存在的本地视频由 `/static` 提供，文件目录为 `backend/.run/uploads`，Docker 环境挂载到 `backend_uploads` volume。新上传的视频写入 R2。
+- 头像、封面和视频存放在同一个 R2 存储桶，公开访问地址由 `R2_PUBLIC_URL` 提供。
 - Redis 用于 Token 缓存、视频实体缓存、Feed 时间线、热榜窗口、分片上传会话。
 - RabbitMQ Topic Exchange 覆盖点赞、评论、关注、热度、视频时间线事件，并配置 DLX。

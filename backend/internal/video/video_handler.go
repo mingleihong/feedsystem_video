@@ -1,20 +1,15 @@
 package video
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
 	"net/http"
-	"os"
-	"path"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"feedsystem_video_go/internal/account"
 	"feedsystem_video_go/internal/apierror"
 	"feedsystem_video_go/internal/middleware/jwt"
 	"feedsystem_video_go/internal/storage"
+	"feedsystem_video_go/internal/upload"
 
 	"github.com/gin-gonic/gin"
 )
@@ -62,140 +57,27 @@ func (vh *VideoHandler) PublishVideo(c *gin.Context) {
 	c.JSON(200, video)
 }
 
-func (vh *VideoHandler) UploadVideo(c *gin.Context) {
-	if vh.storage == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 video storage is unavailable"})
-		return
-	}
-	authorId, err := jwt.GetAccountID(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxVideoSize+(1<<20))
-	f, err := c.FormFile("file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing file"})
-		return
-	}
-
-	if f.Size <= 0 || f.Size > maxVideoSize {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file size"})
-		return
-	}
-
-	ext := strings.ToLower(filepath.Ext(f.Filename))
-	if ext != ".mp4" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "only .mp4 is allowed"})
-		return
-	}
-
-	key, err := newVideoObjectKey(authorId)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate filename"})
-		return
-	}
-	file, err := f.Open()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read uploaded video"})
-		return
-	}
-	defer file.Close()
-
-	if err := vh.storage.PutVideo(c.Request.Context(), key, file, f.Size); err != nil {
-		uploadStorageError(c, err)
-		return
-	}
-	playURL := vh.storage.PublicURL(key)
-	c.JSON(http.StatusOK, gin.H{
-		"url":      playURL,
-		"play_url": playURL,
-	})
-}
-
-func newVideoObjectKey(accountID uint) (string, error) {
-	id, err := randHex(16)
-	if err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("videos/%d/%s/%s.mp4", accountID, time.Now().UTC().Format("20060102"), id), nil
-}
-
 func (vh *VideoHandler) UploadCover(c *gin.Context) {
 	authorId, err := jwt.GetAccountID(c)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
-	f, err := c.FormFile("file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing file"})
+	if vh.storage == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 image storage is unavailable"})
 		return
 	}
 
-	const maxSize = 10 << 20
-	if f.Size <= 0 || f.Size > maxSize {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid file size"})
+	objectDir := fmt.Sprintf("covers/%d/%s", authorId, time.Now().Format("20060102"))
+	coverURL, ok := upload.Image(c, vh.storage, objectDir)
+	if !ok {
 		return
 	}
-
-	ext := strings.ToLower(filepath.Ext(f.Filename))
-	switch ext {
-	case ".jpg", ".jpeg", ".png", ".webp":
-	default:
-		c.JSON(http.StatusBadRequest, gin.H{"error": "only .jpg/.jpeg/.png/.webp is allowed"})
-		return
-	}
-
-	date := time.Now().Format("20060102")
-	relDir := filepath.Join("covers", fmt.Sprintf("%d", authorId), date)
-	root := filepath.Join(".run", "uploads")
-	absDir := filepath.Join(root, relDir)
-	if err := os.MkdirAll(absDir, 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	filename, err := randHex(16)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate filename"})
-		return
-	}
-	filename = filename + ext
-	absPath := filepath.Join(absDir, filename)
-
-	if err := c.SaveUploadedFile(f, absPath); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	urlPath := path.Join("/static", "covers", fmt.Sprintf("%d", authorId), date, filename)
 
 	c.JSON(http.StatusOK, gin.H{
-		"url":       buildAbsoluteURL(c, urlPath),
-		"cover_url": buildAbsoluteURL(c, urlPath),
+		"url":       coverURL,
+		"cover_url": coverURL,
 	})
-}
-
-func randHex(n int) (string, error) {
-	b := make([]byte, n)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("rand.Read: %w", err)
-	}
-	return hex.EncodeToString(b), nil
-}
-
-func buildAbsoluteURL(c *gin.Context, p string) string {
-	scheme := "http"
-	if c.Request.TLS != nil {
-		scheme = "https"
-	}
-	if xf := c.GetHeader("X-Forwarded-Proto"); xf != "" {
-		scheme = xf
-	}
-	return fmt.Sprintf("%s://%s%s", scheme, c.Request.Host, p)
 }
 
 func (vh *VideoHandler) DeleteVideo(c *gin.Context) {
