@@ -88,10 +88,8 @@ func runWorkerWithRetry(ctx context.Context, name string, conn *amqp.Connection,
 }
 
 func main() {
-	// 加载 .env（本地开发）
-	if err := godotenv.Load(); err != nil {
-		log.Println(".env not found; continuing")
-	}
+	// 本地从 backend/ 启动，读取仓库根目录的 .env。
+	_ = godotenv.Load("../.env")
 	// 加载配置
 	configPath := os.Getenv("CONFIG_PATH")
 	if configPath == "" {

@@ -131,12 +131,11 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
 | POST | `/publish` | JWT | 发布视频（自动提取 #话题） |
-| POST | `/uploadVideo` | JWT | 上传视频文件（mp4，≤200MB） |
+| POST | `/uploadVideo` | JWT | 兼容整文件上传，MP4（≤200 MiB）由后端写入 R2 |
 | POST | `/uploadCover` | JWT | 上传封面（jpg/png/webp，≤10MB） |
-| POST | `/chunk/init` | JWT | 初始化分片上传（文件 MD5、大小、分片数） |
-| POST | `/chunk/upload` | JWT | 上传单个分片（multipart，含分片 MD5 校验） |
-| POST | `/chunk/status` | JWT | 查询已上传分片 |
-| POST | `/chunk/complete` | JWT | 合并分片并返回 play_url |
+| POST | `/chunk/init` | JWT | 创建或恢复 R2 分片任务，签发缺失分片的 PUT URL |
+| POST | `/chunk/status` | JWT | 通过 R2 ListParts 查询进度，为缺失分片重新签名 |
+| POST | `/chunk/complete` | JWT | 校验并合并 R2 分片，返回 `play_url` |
 | POST | `/listByAuthorID` | 否 | 按作者查视频 |
 | POST | `/getDetail` | 否 | 视频详情缓存 |
 
@@ -202,13 +201,37 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | `REDIS_DB` | `0` | Redis DB |
 | `RABBITMQ_HOST` / `RABBITMQ_PORT` | 配置文件值 | RabbitMQ 地址 |
 | `RABBITMQ_USER` / `RABBITMQ_PASS` | `admin` / `password123` | RabbitMQ 账号 |
+| `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | — | 对目标存储桶有对象读写权限的 R2 S3 凭据 |
+| `R2_BUCKET` / `R2_ENDPOINT` | — | 存储桶名称和账户的 HTTPS S3 API endpoint |
+| `R2_PUBLIC_URL` | — | 存储桶的公开播放地址，支持 HTTPS URL 或主机名 |
 
-详见 `.env.example`。
+将 `.env.example` 复制为与 `docker-compose.yml` 同级的 `.env`。从 `backend/` 本地启动 API 或 Worker 时也读取这份文件。进程已有的环境变量优先于 `.env`，环境变量再覆盖 YAML 配置。
+
+R2 对应 YAML 的 `r2` 节，字段为 `endpoint`、`bucket`、`access_key_id`、`secret_access_key` 和 `public_url`。R2 凭据填写在根目录 `.env` 的 `R2_ACCESS_KEY_ID` 和 `R2_SECRET_ACCESS_KEY` 中。
+
+### R2 视频上传
+
+浏览器按 5 MiB 切分 MP4，最后一片可以更小，总大小上限为 200 MiB。初始化提交 `filename`、`file_size`、整文件的十六进制 MD5（`file_hash`）和有序的分片 MD5（`part_hashes`）。分片编号从 1 开始。浏览器对每个 `pending_parts` 条目的 `url` 直接发起 PUT，并将该条目的 `content_md5` 作为 `Content-MD5` 请求头。签名有效期为 15 分钟。
+
+Redis 保存上传会话 24 小时。同一账号重新选择同一文件可以续传。查询和合并接口接收 `upload_id`。后端从 R2 获取分片大小和 ETag，校验后请求合并，并返回基于 `R2_PUBLIC_URL` 的播放地址。发布接口将播放地址写入 MySQL。
+
+在 R2 存储桶中为实际前端来源配置 CORS，允许 `PUT` 和 `Content-MD5`。下面是本地开发示例，部署时将对应站点的来源添加到 `AllowedOrigins`。播放域名也需要已绑定到存储桶并启用公开读取。 [Cloudflare R2 CORS 文档](https://developers.cloudflare.com/r2/buckets/cors/)
+
+```json
+[
+  {
+    "AllowedOrigins": ["http://localhost:5173", "http://127.0.0.1:5173"],
+    "AllowedMethods": ["PUT"],
+    "AllowedHeaders": ["Content-MD5"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
 
 ## 运维与可观测性
 
 - `GET /healthz` 返回后端健康状态。
 - 本地配置默认开启 pprof：API `localhost:6060`，Worker `localhost:6061`。
-- 上传文件写入 `backend/.run/uploads`；Docker 环境挂载到 `backend_uploads` volume。
+- 头像、封面和已存在的本地视频由 `/static` 提供，文件目录为 `backend/.run/uploads`，Docker 环境挂载到 `backend_uploads` volume。新上传的视频写入 R2。
 - Redis 用于 Token 缓存、视频实体缓存、Feed 时间线、热榜窗口、分片上传会话。
 - RabbitMQ Topic Exchange 覆盖点赞、评论、关注、热度、视频时间线事件，并配置 DLX。

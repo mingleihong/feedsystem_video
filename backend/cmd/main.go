@@ -8,6 +8,7 @@ import (
 	rabbitmq "feedsystem_video_go/internal/middleware/rabbitmq"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 	"feedsystem_video_go/internal/observability"
+	"feedsystem_video_go/internal/storage"
 	"log"
 	"os"
 	"strconv"
@@ -17,10 +18,8 @@ import (
 )
 
 func main() {
-	// 加载 .env（本地开发）
-	if err := godotenv.Load(); err != nil {
-		log.Println(".env not found; continuing")
-	}
+	// 本地从 backend/ 启动，读取仓库根目录的 .env。
+	_ = godotenv.Load("../.env")
 
 	// 加载配置
 	configPath := os.Getenv("CONFIG_PATH")
@@ -36,6 +35,11 @@ func main() {
 		log.Printf("Config File %s not found, using default local config", configPath)
 	} else {
 		log.Printf("Config loaded from file: %s", configPath)
+	}
+
+	r2, err := storage.NewR2(cfg.R2)
+	if err != nil {
+		log.Printf("R2 video upload disabled: %v", err)
 	}
 
 	// 连接数据库
@@ -90,7 +94,7 @@ func main() {
 	}
 
 	// 设置路由
-	r := apphttp.SetRouter(sqlDB, cache, rmq)
+	r := apphttp.SetRouter(sqlDB, cache, rmq, r2)
 	log.Printf("Server is running on port %d", cfg.Server.Port)
 	if err := r.Run(":" + strconv.Itoa(cfg.Server.Port)); err != nil {
 		log.Fatalf("Failed to run server: %v", err)

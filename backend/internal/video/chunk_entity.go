@@ -1,55 +1,43 @@
 package video
 
-const ChunkSize = 5 << 20 // 5 MB
+const (
+	ChunkSize    = 5 << 20 // R2 requires at least 5 MiB for each non-final part.
+	maxVideoSize = 200 << 20
+)
 
-type ChunkUploadSession struct {
-	UploadID     string `json:"upload_id"`
-	AccountID    uint   `json:"account_id"`
-	Filename     string `json:"filename"`
-	FileSize     int64  `json:"file_size"`
-	ChunkSize    int64  `json:"chunk_size"`
-	TotalChunks  int    `json:"total_chunks"`
-	FileHash     string `json:"file_hash"`
-	UploadedBits []bool `json:"uploaded_bits"`
+type chunkUploadSession struct {
+	ObjectKey  string   `json:"object_key"`
+	R2UploadID string   `json:"r2_upload_id"`
+	FileSize   int64    `json:"file_size"`
+	PartHashes []string `json:"part_hashes"`
 }
 
-func (s *ChunkUploadSession) UploadedChunks() []int {
-	var indices []int
-	for i, uploaded := range s.UploadedBits {
-		if uploaded {
-			indices = append(indices, i)
-		}
-	}
-	return indices
-}
-
-func (s *ChunkUploadSession) IsComplete() bool {
-	for _, b := range s.UploadedBits {
-		if !b {
-			return false
-		}
-	}
-	return true
+func (s chunkUploadSession) partSize(number int) int64 {
+	return min(ChunkSize, s.FileSize-int64(number-1)*ChunkSize)
 }
 
 type InitChunkUploadRequest struct {
-	Filename    string `json:"filename" binding:"required"`
-	FileSize    int64  `json:"file_size" binding:"required,min=1"`
-	ChunkSize   int64  `json:"chunk_size" binding:"required,min=1"`
-	TotalChunks int    `json:"total_chunks" binding:"required,min=1"`
-	FileHash    string `json:"file_hash" binding:"required"`
+	Filename   string   `json:"filename" binding:"required,max=255"`
+	FileSize   int64    `json:"file_size" binding:"required,min=1"`
+	FileHash   string   `json:"file_hash" binding:"required"`
+	PartHashes []string `json:"part_hashes" binding:"required"`
 }
 
-type UploadChunkRequest struct {
-	UploadID   string `form:"upload_id" binding:"required"`
-	ChunkIndex int    `form:"chunk_index" binding:"min=0"`
-	ChunkHash  string `form:"chunk_hash" binding:"required"`
-}
-
-type ChunkStatusRequest struct {
+type chunkUploadRequest struct {
 	UploadID string `json:"upload_id" binding:"required"`
 }
 
-type CompleteChunkUploadRequest struct {
-	UploadID string `json:"upload_id" binding:"required"`
+type signedUploadPart struct {
+	Number     int    `json:"part_number"`
+	URL        string `json:"url"`
+	ContentMD5 string `json:"content_md5"`
+}
+
+type chunkUploadStatus struct {
+	UploadID      string             `json:"upload_id"`
+	ChunkSize     int                `json:"chunk_size"`
+	TotalChunks   int                `json:"total_chunks"`
+	UploadedParts []int              `json:"uploaded_parts"`
+	PendingParts  []signedUploadPart `json:"pending_parts"`
+	PlayURL       string             `json:"play_url,omitempty"`
 }

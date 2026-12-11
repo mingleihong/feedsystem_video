@@ -99,124 +99,88 @@ function resetProgress() {
   uploadProgress.percent = 0
 }
 
-// Compute file md5 by reading in 2MB chunks
-async function computeFileMD5(file: File): Promise<string> {
-  const chunkSize = 2 << 20
-  const spark = new SparkMD5.ArrayBuffer()
-  for (let offset = 0; offset < file.size; offset += chunkSize) {
-    const end = Math.min(offset + chunkSize, file.size)
-    const buf = await file.slice(offset, end).arrayBuffer()
-    spark.append(buf)
-  }
-  return spark.end()
-}
-
-// Compute md5 for a single chunk blob
-async function computeChunkMD5(blob: Blob): Promise<string> {
-  const buf = await blob.arrayBuffer()
-  const spark = new SparkMD5.ArrayBuffer()
-  spark.append(buf)
-  return spark.end()
-}
-
-const CHUNK_SIZE = 5 << 20 // 5 MB
+const CHUNK_SIZE = 5 << 20
+const MAX_VIDEO_SIZE = 200 << 20
 const MAX_CONCURRENT = 3
-const MAX_RETRIES = 3
+const MAX_ATTEMPTS = 3
 
-async function uploadVideoChunked(file: File): Promise<videoApi.UploadResponse> {
-  const totalChunks = Math.ceil(file.size / CHUNK_SIZE)
-  const fileHash = await computeFileMD5(file)
+async function uploadVideoChunked(file: File): Promise<string> {
+  if (!/\.mp4$/i.test(file.name) || file.size === 0 || file.size > MAX_VIDEO_SIZE) {
+    throw new Error('请选择不超过 200 MiB 的 MP4 视频')
+  }
 
-  stage.value = '初始化上传'
-  const initRes = await videoApi.initChunkUpload({
+  stage.value = '校验视频'
+  const fileDigest = new SparkMD5.ArrayBuffer()
+  const partHashes: string[] = []
+  for (let offset = 0; offset < file.size; offset += CHUNK_SIZE) {
+    const bytes = await file.slice(offset, offset + CHUNK_SIZE).arrayBuffer()
+    fileDigest.append(bytes)
+    partHashes.push(SparkMD5.ArrayBuffer.hash(bytes))
+  }
+
+  stage.value = '获取上传进度'
+  let status = await videoApi.initChunkUpload({
     filename: file.name,
     file_size: file.size,
-    chunk_size: CHUNK_SIZE,
-    total_chunks: totalChunks,
-    file_hash: fileHash,
+    file_hash: fileDigest.end(),
+    part_hashes: partHashes,
   })
+  const uploadID = status.upload_id
 
-  const uploadId = initRes.upload_id
-  const uploadedSet = new Set(initRes.uploaded_chunks)
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+    try {
+      if (attempt > 0) {
+        stage.value = '恢复上传'
+        await new Promise((resolve) => setTimeout(resolve, attempt * 750))
+        status = await videoApi.chunkStatus(uploadID)
+      }
+      if (status.play_url) return status.play_url
+      if (status.chunk_size !== CHUNK_SIZE || status.total_chunks !== partHashes.length) {
+        throw new Error('分片配置已更新，请刷新页面后重试')
+      }
 
-  uploadProgress.totalBytes = file.size
-  uploadProgress.uploadedBytes = uploadedSet.size * CHUNK_SIZE
-  // Last chunk might be smaller
-  if (uploadedSet.has(totalChunks - 1)) {
-    uploadProgress.uploadedBytes -= CHUNK_SIZE
-    uploadProgress.uploadedBytes += file.size - (totalChunks - 1) * CHUNK_SIZE
-  }
-  uploadProgress.percent = uploadProgress.totalBytes > 0
-    ? Math.round((uploadProgress.uploadedBytes / uploadProgress.totalBytes) * 100)
-    : 0
-
-  // Build list of chunks that still need uploading
-  const pending: number[] = []
-  for (let i = 0; i < totalChunks; i++) {
-    if (!uploadedSet.has(i)) {
-      pending.push(i)
+      stage.value = '上传视频'
+      await uploadPendingParts(file, status)
+      stage.value = '合并视频'
+      const result = await videoApi.completeChunkUpload(uploadID)
+      return result.play_url || result.url
+    } catch (error) {
+      const retryable = !(error instanceof ApiError) || error.status >= 500 || error.status === 409
+      if (!retryable || attempt === MAX_ATTEMPTS - 1) throw error
     }
   }
+  throw new Error('视频上传失败，请重试')
+}
 
-  if (pending.length === 0) {
-    stage.value = '合并文件'
-    return videoApi.completeChunkUpload(uploadId)
+async function uploadPendingParts(file: File, status: videoApi.ChunkUploadStatus) {
+  const getPart = (number: number) => {
+    const offset = (number - 1) * status.chunk_size
+    return file.slice(offset, offset + status.chunk_size)
   }
-
-  stage.value = '上传视频'
-
-  // Upload chunks with concurrency limit
-  let idx = 0
-  const advanceProgress = (chunkIndex: number) => {
-    const chunkBytes = chunkIndex === totalChunks - 1
-      ? file.size - chunkIndex * CHUNK_SIZE
-      : CHUNK_SIZE
-    uploadProgress.uploadedBytes += chunkBytes
-    uploadProgress.percent = Math.round((uploadProgress.uploadedBytes / uploadProgress.totalBytes) * 100)
+  const setProgress = (uploadedBytes: number) => {
+    uploadProgress.totalBytes = file.size
+    uploadProgress.uploadedBytes = uploadedBytes
+    uploadProgress.percent = Math.floor((uploadedBytes / file.size) * 100)
   }
+  setProgress(status.uploaded_parts.reduce((bytes, number) => bytes + getPart(number).size, 0))
 
-  const uploadOne = async (chunkIndex: number): Promise<void> => {
-    const start = chunkIndex * CHUNK_SIZE
-    const end = Math.min(start + CHUNK_SIZE, file.size)
-    const blob = file.slice(start, end)
-    const chunkHash = await computeChunkMD5(blob)
-
-    let lastErr: unknown
-    for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
+  const queue = status.pending_parts.values()
+  let failure: { error: unknown } | undefined
+  const workers = Array.from({ length: Math.min(MAX_CONCURRENT, status.pending_parts.length) }, async () => {
+    for (const part of queue) {
+      if (failure) return
+      const blob = getPart(part.part_number)
       try {
-        await videoApi.uploadChunk(uploadId, chunkIndex, chunkHash, blob)
-        advanceProgress(chunkIndex)
-        return
-      } catch (e) {
-        lastErr = e
-      }
-    }
-    throw lastErr
-  }
-
-  await new Promise<void>((resolve, reject) => {
-    let active = 0
-    let done = false
-
-    const next = () => {
-      if (done) return
-      if (idx >= pending.length && active === 0) {
-        resolve()
+        await videoApi.uploadChunk(part, blob)
+        setProgress(uploadProgress.uploadedBytes + blob.size)
+      } catch (error) {
+        failure ??= { error }
         return
       }
-      while (active < MAX_CONCURRENT && idx < pending.length) {
-        const ci = pending[idx++] as number
-        active++
-        uploadOne(ci)
-          .then(() => { active--; next() })
-          .catch((e) => { done = true; reject(e) })
-      }
     }
-    next()
   })
-
-  stage.value = '合并文件'
-  return videoApi.completeChunkUpload(uploadId)
+  await Promise.all(workers)
+  if (failure) throw failure.error
 }
 
 async function onPublish() {
@@ -247,13 +211,12 @@ async function onPublish() {
   published.value = null
   resetProgress()
   try {
-    const videoRes = await uploadVideoChunked(publishForm.video!)
+    const playUrl = await uploadVideoChunked(publishForm.video!)
 
     stage.value = '上传封面'
     const coverRes = await videoApi.uploadCover(publishForm.cover!)
 
     const coverUrl = coverRes.url || coverRes.cover_url || ''
-    const playUrl = videoRes.url || videoRes.play_url || ''
     if (!coverUrl || !playUrl) {
       toast.error('上传成功但缺少 url')
       return
@@ -288,7 +251,7 @@ async function onPublish() {
           <p class="title" style="margin: 0">发布视频</p>
           <div v-if="busy" class="pill">进行中：{{ stage || '…' }}</div>
         </div>
-        <p class="subtle" style="margin-top: 10px">选择视频文件与封面图片，上传到本机后自动生成 URL，再写入 `/video/publish`。</p>
+        <p class="subtle" style="margin-top: 10px">上传中断后，重新选择同一个视频即可继续上传。</p>
 
         <div class="grid form-grid" style="margin-top: 16px">
           <div>

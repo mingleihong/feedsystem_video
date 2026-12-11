@@ -29,34 +29,51 @@ export function getDetail(id: number) {
   return postJson<Video>('/video/getDetail', { id })
 }
 
-// --- Chunk Upload API ---
+type SignedUploadPart = {
+  part_number: number
+  url: string
+  content_md5: string
+}
 
-export type InitChunkUploadResponse = {
+export type ChunkUploadStatus = {
   upload_id: string
-  uploaded_chunks: number[]
+  chunk_size: number
+  total_chunks: number
+  uploaded_parts: number[]
+  pending_parts: SignedUploadPart[]
+  play_url?: string
 }
 
 export function initChunkUpload(input: {
   filename: string
   file_size: number
-  chunk_size: number
-  total_chunks: number
   file_hash: string
+  part_hashes: string[]
 }) {
-  return postJson<InitChunkUploadResponse>('/video/chunk/init', input, { authRequired: true })
+  return postJson<ChunkUploadStatus>('/video/chunk/init', input, { authRequired: true })
 }
 
-export function uploadChunk(uploadId: string, chunkIndex: number, chunkHash: string, blob: Blob) {
-  const fd = new FormData()
-  fd.append('upload_id', uploadId)
-  fd.append('chunk_index', String(chunkIndex))
-  fd.append('chunk_hash', chunkHash)
-  fd.append('file', blob)
-  return postForm<{ chunk_index: number }>('/video/chunk/upload', fd, { authRequired: true })
+export async function uploadChunk(part: SignedUploadPart, blob: Blob) {
+  let res: Response
+  try {
+    res = await fetch(part.url, {
+      method: 'PUT',
+      headers: { 'Content-MD5': part.content_md5 },
+      body: blob,
+      credentials: 'omit',
+      redirect: 'error',
+      signal: AbortSignal.timeout(300_000),
+    })
+  } catch {
+    throw new Error('无法上传视频分片，请检查网络或存储桶的跨域配置后重试')
+  }
+  if (!res.ok) {
+    throw new Error(`视频分片 ${part.part_number} 上传失败（HTTP ${res.status}）`)
+  }
 }
 
 export function chunkStatus(uploadId: string) {
-  return postJson<{ upload_id: string; uploaded_chunks: number[]; total_chunks: number }>(
+  return postJson<ChunkUploadStatus>(
     '/video/chunk/status',
     { upload_id: uploadId },
     { authRequired: true },

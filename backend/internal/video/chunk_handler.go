@@ -1,373 +1,345 @@
 package video
 
 import (
-	"crypto/md5"
+	"context"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log"
 	"net/http"
-	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
 	"time"
 
 	"feedsystem_video_go/internal/middleware/jwt"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
+	"feedsystem_video_go/internal/storage"
 
 	"github.com/gin-gonic/gin"
 )
 
 const sessionTTL = 24 * time.Hour
 
-var errChunkCacheUnavailable = errors.New("chunk upload requires redis")
+var (
+	fileMD5Pattern  = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	uploadIDPattern = regexp.MustCompile(`^[0-9a-f]{32}-[1-9][0-9]{0,8}$`)
+)
+
+type multipartVideoStorage interface {
+	CreateVideoUpload(ctx context.Context, key string) (string, error)
+	PresignPart(ctx context.Context, key, uploadID string, number int, size int64, contentMD5 string) (string, error)
+	ListParts(ctx context.Context, key, uploadID string) ([]storage.Part, error)
+	CompleteUpload(ctx context.Context, key, uploadID string, parts []storage.Part) error
+	ObjectSize(ctx context.Context, key string) (int64, error)
+	AbortUpload(ctx context.Context, key, uploadID string) error
+	PublicURL(key string) string
+}
 
 type ChunkUploadHandler struct {
-	cache *rediscache.Client
+	cache   *rediscache.Client
+	storage multipartVideoStorage
 }
 
-func NewChunkUploadHandler(cache *rediscache.Client) *ChunkUploadHandler {
-	return &ChunkUploadHandler{cache: cache}
-}
-
-func (h *ChunkUploadHandler) sessionKey(uploadID string) string {
-	return h.cache.Key("chunk_upload:%s", uploadID)
-}
-
-func (h *ChunkUploadHandler) hashKey(accountID uint, fileHash string) string {
-	return h.cache.Key("chunk_upload_hash:%d:%s", accountID, fileHash)
-}
-
-func (h *ChunkUploadHandler) getSession(ctx *gin.Context, uploadID string) (*ChunkUploadSession, error) {
-	if h.cache == nil {
-		return nil, errChunkCacheUnavailable
+func NewChunkUploadHandler(cache *rediscache.Client, r2 *storage.R2) *ChunkUploadHandler {
+	handler := &ChunkUploadHandler{cache: cache}
+	if r2 != nil {
+		handler.storage = r2
 	}
-	b, err := h.cache.GetBytes(ctx.Request.Context(), h.sessionKey(uploadID))
+	return handler
+}
+
+func (h *ChunkUploadHandler) accountID(c *gin.Context) (uint, bool) {
+	c.Header("Cache-Control", "no-store")
+	if h.cache == nil || h.storage == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "video multipart upload requires R2 and Redis"})
+		return 0, false
+	}
+	accountID, err := jwt.GetAccountID(c)
 	if err != nil {
-		return nil, fmt.Errorf("upload session not found")
+		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+		return 0, false
 	}
-	var s ChunkUploadSession
-	if err := json.Unmarshal(b, &s); err != nil {
-		return nil, fmt.Errorf("invalid session data")
-	}
-	return &s, nil
+	return accountID, true
 }
 
-func (h *ChunkUploadHandler) saveSession(ctx *gin.Context, s *ChunkUploadSession) error {
-	if h.cache == nil {
-		return errChunkCacheUnavailable
-	}
-	b, err := json.Marshal(s)
+func (h *ChunkUploadHandler) sessionKey(accountID uint, uploadID string) string {
+	return h.cache.Key("r2_video_upload:%d:%s", accountID, uploadID)
+}
+
+func (h *ChunkUploadHandler) getSession(ctx context.Context, key string) (chunkUploadSession, error) {
+	var session chunkUploadSession
+	data, err := h.cache.GetBytes(ctx, key)
 	if err != nil {
-		return err
+		return session, err
 	}
-	return h.cache.SetBytes(ctx.Request.Context(), h.sessionKey(s.UploadID), b, sessionTTL)
+	err = json.Unmarshal(data, &session)
+	return session, err
 }
 
 func (h *ChunkUploadHandler) InitChunkUpload(c *gin.Context) {
-	if h.cache == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errChunkCacheUnavailable.Error()})
+	accountID, ok := h.accountID(c)
+	if !ok {
 		return
 	}
-
 	var req InitChunkUploadRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid video upload request"})
 		return
 	}
-
-	accountID, err := jwt.GetAccountID(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	if req.FileSize > maxVideoSize || !strings.EqualFold(filepath.Ext(req.Filename), ".mp4") || !fileMD5Pattern.MatchString(req.FileHash) ||
+		len(req.PartHashes) != int((req.FileSize+ChunkSize-1)/ChunkSize) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid MP4 filename or upload manifest"})
 		return
 	}
-
-	const maxSize = 200 << 20
-	if req.FileSize > maxSize {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "file size exceeds 200MB limit"})
-		return
-	}
-
-	// Check for existing session (resume)
-	hashKey := h.hashKey(accountID, req.FileHash)
-	existingID, err := h.cache.GetBytes(c.Request.Context(), hashKey)
-	if err == nil && len(existingID) > 0 {
-		session, sessErr := h.getSession(c, string(existingID))
-		if sessErr == nil {
-			// Refresh TTL on resume
-			_ = h.cache.SetBytes(c.Request.Context(), hashKey, existingID, sessionTTL)
-			_ = h.saveSession(c, session)
-			c.JSON(http.StatusOK, gin.H{
-				"upload_id":       session.UploadID,
-				"uploaded_chunks": session.UploadedChunks(),
-			})
+	for _, hash := range req.PartHashes {
+		if !fileMD5Pattern.MatchString(hash) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid part MD5"})
 			return
 		}
 	}
 
-	id, _ := randHex(16)
-	uploadID := id + fmt.Sprintf("%d", time.Now().UnixNano())
-	session := &ChunkUploadSession{
-		UploadID:     uploadID,
-		AccountID:    accountID,
-		Filename:     req.Filename,
-		FileSize:     req.FileSize,
-		ChunkSize:    req.ChunkSize,
-		TotalChunks:  req.TotalChunks,
-		FileHash:     req.FileHash,
-		UploadedBits: make([]bool, req.TotalChunks),
-	}
+	// A file's fingerprint lets the same account resume after reopening the page.
+	uploadID := fmt.Sprintf("%s-%d", req.FileHash, req.FileSize)
+	key := h.sessionKey(accountID, uploadID)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 25*time.Second)
+	defer cancel()
 
-	if err := h.saveSession(c, session); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create session"})
+	lockKey := key + ":init"
+	token, locked, err := h.cache.Lock(ctx, lockKey, 45*time.Second)
+	if err != nil {
+		uploadCacheError(c, err)
+		return
+	}
+	if !locked {
+		c.JSON(http.StatusConflict, gin.H{"error": "upload initialization in progress, please retry"})
+		return
+	}
+	defer func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = h.cache.Unlock(cleanupCtx, lockKey, token)
+	}()
+
+	session, err := h.getSession(ctx, key)
+	if err == nil {
+		if !slices.Equal(session.PartHashes, req.PartHashes) {
+			c.JSON(http.StatusConflict, gin.H{"error": "upload manifest differs from the saved session"})
+			return
+		}
+		status, statusErr := h.status(ctx, uploadID, session)
+		if !errors.Is(statusErr, storage.ErrUploadNotFound) {
+			h.writeStatus(c, status, statusErr)
+			return
+		}
+	} else if !rediscache.IsMiss(err) {
+		uploadCacheError(c, err)
 		return
 	}
 
-	if err := h.cache.SetBytes(c.Request.Context(), hashKey, []byte(uploadID), sessionTTL); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create session"})
+	objectKey, err := newVideoObjectKey(accountID)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate video object key"})
+		return
+	}
+	r2UploadID, err := h.storage.CreateVideoUpload(ctx, objectKey)
+	if err != nil {
+		uploadStorageError(c, err)
+		return
+	}
+	session = chunkUploadSession{ObjectKey: objectKey, R2UploadID: r2UploadID, FileSize: req.FileSize, PartHashes: req.PartHashes}
+	data, err := json.Marshal(session)
+	if err == nil {
+		err = h.cache.SetBytes(ctx, key, data, sessionTTL)
+	}
+	if err != nil {
+		// Redis may have saved the session even if its reply was lost. Init can
+		// replace it on retry if the associated R2 upload was aborted.
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if abortErr := h.storage.AbortUpload(cleanupCtx, objectKey, r2UploadID); abortErr != nil {
+			log.Printf("R2 video upload cleanup: %v", abortErr)
+		}
+		uploadCacheError(c, err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
-		"upload_id":       uploadID,
-		"uploaded_chunks": []int{},
-	})
+	status, err := h.signMissingParts(ctx, uploadID, session, nil)
+	h.writeStatus(c, status, err)
 }
 
-func (h *ChunkUploadHandler) UploadChunk(c *gin.Context) {
-	if h.cache == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errChunkCacheUnavailable.Error()})
-		return
+func (h *ChunkUploadHandler) readSession(c *gin.Context) (string, chunkUploadSession, bool) {
+	accountID, ok := h.accountID(c)
+	if !ok {
+		return "", chunkUploadSession{}, false
 	}
-
-	var req UploadChunkRequest
-	if err := c.ShouldBind(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+	var req chunkUploadRequest
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<10)
+	if err := c.ShouldBindJSON(&req); err != nil || !uploadIDPattern.MatchString(req.UploadID) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid upload ID"})
+		return "", chunkUploadSession{}, false
 	}
-
-	session, err := h.getSession(c, req.UploadID)
-	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		return
+	session, err := h.getSession(c.Request.Context(), h.sessionKey(accountID, req.UploadID))
+	if rediscache.IsMiss(err) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "upload session not found"})
+	} else if err != nil {
+		uploadCacheError(c, err)
 	}
-
-	accountID, err := jwt.GetAccountID(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-	if session.AccountID != accountID {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return
-	}
-
-	if req.ChunkIndex < 0 || req.ChunkIndex >= session.TotalChunks {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid chunk_index"})
-		return
-	}
-
-	if session.UploadedBits[req.ChunkIndex] {
-		c.JSON(http.StatusOK, gin.H{"chunk_index": req.ChunkIndex})
-		return
-	}
-
-	f, err := c.FormFile("file")
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "missing file"})
-		return
-	}
-
-	chunkFile, err := f.Open()
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read chunk"})
-		return
-	}
-	defer chunkFile.Close()
-
-	hash := md5.New()
-	if _, err := io.Copy(hash, chunkFile); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to hash chunk"})
-		return
-	}
-	actualHash := fmt.Sprintf("%x", hash.Sum(nil))
-
-	if actualHash != req.ChunkHash {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "chunk hash mismatch", "expected": req.ChunkHash, "actual": actualHash})
-		return
-	}
-
-	tmpDir := filepath.Join(".run", "uploads", "tmp", req.UploadID)
-	if err := os.MkdirAll(tmpDir, 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create temp dir"})
-		return
-	}
-
-	chunkPath := filepath.Join(tmpDir, fmt.Sprintf("%d", req.ChunkIndex))
-	if _, seekErr := chunkFile.Seek(0, io.SeekStart); seekErr != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to read chunk"})
-		return
-	}
-
-	dst, err := os.Create(chunkPath)
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save chunk"})
-		return
-	}
-	defer dst.Close()
-
-	if _, err := io.Copy(dst, chunkFile); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to save chunk"})
-		return
-	}
-
-	session.UploadedBits[req.ChunkIndex] = true
-	if err := h.saveSession(c, session); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update session"})
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{"chunk_index": req.ChunkIndex})
+	return req.UploadID, session, err == nil
 }
 
 func (h *ChunkUploadHandler) ChunkStatus(c *gin.Context) {
-	if h.cache == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errChunkCacheUnavailable.Error()})
+	uploadID, session, ok := h.readSession(c)
+	if !ok {
 		return
 	}
+	status, err := h.status(c.Request.Context(), uploadID, session)
+	h.writeStatus(c, status, err)
+}
 
-	var req ChunkStatusRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+func (h *ChunkUploadHandler) status(ctx context.Context, uploadID string, session chunkUploadSession) (chunkUploadStatus, error) {
+	parts, err := h.storage.ListParts(ctx, session.ObjectKey, session.R2UploadID)
+	if errors.Is(err, storage.ErrUploadNotFound) {
+		playURL, headErr := h.completedURL(ctx, session)
+		if headErr != nil {
+			return chunkUploadStatus{}, headErr
+		}
+		status := newUploadStatus(uploadID, session)
+		status.PlayURL = playURL
+		for number := 1; number <= status.TotalChunks; number++ {
+			status.UploadedParts = append(status.UploadedParts, number)
+		}
+		return status, nil
 	}
-
-	session, err := h.getSession(c, req.UploadID)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		return
+		return chunkUploadStatus{}, err
 	}
+	return h.signMissingParts(ctx, uploadID, session, validParts(session, parts))
+}
 
-	accountID, err := jwt.GetAccountID(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
+func newUploadStatus(uploadID string, session chunkUploadSession) chunkUploadStatus {
+	return chunkUploadStatus{
+		UploadID:      uploadID,
+		ChunkSize:     ChunkSize,
+		TotalChunks:   len(session.PartHashes),
+		UploadedParts: []int{},
+		PendingParts:  []signedUploadPart{},
 	}
-	if session.AccountID != accountID {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return
-	}
+}
 
-	c.JSON(http.StatusOK, gin.H{
-		"upload_id":       session.UploadID,
-		"uploaded_chunks": session.UploadedChunks(),
-		"total_chunks":    session.TotalChunks,
-	})
+func validParts(session chunkUploadSession, parts []storage.Part) map[int]storage.Part {
+	valid := make(map[int]storage.Part, len(parts))
+	for _, part := range parts {
+		if part.Number >= 1 && part.Number <= len(session.PartHashes) &&
+			part.Size == session.partSize(part.Number) &&
+			strings.EqualFold(strings.Trim(part.ETag, `"`), session.PartHashes[part.Number-1]) {
+			valid[part.Number] = part
+		}
+	}
+	return valid
+}
+
+func (h *ChunkUploadHandler) signMissingParts(ctx context.Context, uploadID string, session chunkUploadSession, valid map[int]storage.Part) (chunkUploadStatus, error) {
+	status := newUploadStatus(uploadID, session)
+	for i, hash := range session.PartHashes {
+		number := i + 1
+		if _, ok := valid[number]; ok {
+			status.UploadedParts = append(status.UploadedParts, number)
+			continue
+		}
+		digest, err := hex.DecodeString(hash)
+		if err != nil {
+			return status, err
+		}
+		md5Header := base64.StdEncoding.EncodeToString(digest)
+		signedURL, err := h.storage.PresignPart(ctx, session.ObjectKey, session.R2UploadID, number, session.partSize(number), md5Header)
+		if err != nil {
+			return status, err
+		}
+		status.PendingParts = append(status.PendingParts, signedUploadPart{Number: number, URL: signedURL, ContentMD5: md5Header})
+	}
+	return status, nil
 }
 
 func (h *ChunkUploadHandler) CompleteChunkUpload(c *gin.Context) {
-	if h.cache == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errChunkCacheUnavailable.Error()})
+	_, session, ok := h.readSession(c)
+	if !ok {
 		return
 	}
-
-	var req CompleteChunkUploadRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	ctx := c.Request.Context()
+	parts, err := h.storage.ListParts(ctx, session.ObjectKey, session.R2UploadID)
+	if errors.Is(err, storage.ErrUploadNotFound) {
+		playURL, headErr := h.completedURL(ctx, session)
+		h.writeCompletion(c, playURL, headErr)
 		return
 	}
-
-	session, err := h.getSession(c, req.UploadID)
 	if err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		uploadStorageError(c, err)
 		return
 	}
-
-	accountID, err := jwt.GetAccountID(c)
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+	valid := validParts(session, parts)
+	if len(valid) != len(session.PartHashes) {
+		c.JSON(http.StatusConflict, gin.H{"error": "video parts are missing or invalid", "missing": len(session.PartHashes) - len(valid)})
 		return
 	}
-	if session.AccountID != accountID {
-		c.JSON(http.StatusForbidden, gin.H{"error": "forbidden"})
-		return
+	ordered := make([]storage.Part, 0, len(valid))
+	for number := 1; number <= len(valid); number++ {
+		ordered = append(ordered, valid[number])
 	}
-
-	if !session.IsComplete() {
-		missing := 0
-		for _, uploaded := range session.UploadedBits {
-			if !uploaded {
-				missing++
-				if missing > 5 {
-					missing = 5
-					break
-				}
-			}
+	if err := h.storage.CompleteUpload(ctx, session.ObjectKey, session.R2UploadID, ordered); err != nil {
+		// R2 may have accepted a concurrent completion or lost the first reply.
+		playURL, headErr := h.completedURL(ctx, session)
+		if headErr == nil {
+			h.writeCompletion(c, playURL, nil)
+		} else {
+			uploadStorageError(c, err)
 		}
-		c.JSON(http.StatusBadRequest, gin.H{
-			"error":     "not all chunks uploaded",
-			"missing":   missing,
-			"completed": len(session.UploadedChunks()),
-			"total":     session.TotalChunks,
-		})
 		return
 	}
+	h.writeCompletion(c, h.storage.PublicURL(session.ObjectKey), nil)
+}
 
-	date := time.Now().Format("20060102")
-	relDir := filepath.Join("videos", fmt.Sprintf("%d", accountID), date)
-	root := filepath.Join(".run", "uploads")
-	absDir := filepath.Join(root, relDir)
-	if err := os.MkdirAll(absDir, 0o755); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create output dir"})
-		return
-	}
-
-	filename, err := randHex(16)
+func (h *ChunkUploadHandler) completedURL(ctx context.Context, session chunkUploadSession) (string, error) {
+	size, err := h.storage.ObjectSize(ctx, session.ObjectKey)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to generate filename"})
-		return
+		return "", err
 	}
-	finalPath := filepath.Join(absDir, filename+".mp4")
+	if size != session.FileSize {
+		return "", errors.New("completed video has an unexpected size")
+	}
+	return h.storage.PublicURL(session.ObjectKey), nil
+}
 
-	finalFile, err := os.Create(finalPath)
+func (h *ChunkUploadHandler) writeStatus(c *gin.Context, status chunkUploadStatus, err error) {
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create final file"})
+		uploadStorageError(c, err)
 		return
 	}
-	defer finalFile.Close()
+	c.JSON(http.StatusOK, status)
+}
 
-	tmpDir := filepath.Join(".run", "uploads", "tmp", req.UploadID)
-	for i := 0; i < session.TotalChunks; i++ {
-		chunkPath := filepath.Join(tmpDir, fmt.Sprintf("%d", i))
-		cf, err := os.Open(chunkPath)
-		if err != nil {
-			finalFile.Close()
-			os.Remove(finalPath)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": fmt.Sprintf("chunk %d missing", i)})
-			return
-		}
-		_, err = io.Copy(finalFile, cf)
-		cf.Close()
-		if err != nil {
-			finalFile.Close()
-			os.Remove(finalPath)
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to merge chunks"})
-			return
-		}
+func (h *ChunkUploadHandler) writeCompletion(c *gin.Context, playURL string, err error) {
+	if err != nil {
+		uploadStorageError(c, err)
+		return
 	}
-	finalFile.Close()
+	c.JSON(http.StatusOK, gin.H{"url": playURL, "play_url": playURL})
+}
 
-	// Clean up temp chunks
-	_ = os.RemoveAll(tmpDir)
+func uploadCacheError(c *gin.Context, err error) {
+	log.Printf("video upload session: %v", err)
+	c.JSON(http.StatusServiceUnavailable, gin.H{"error": "video upload session storage is unavailable"})
+}
 
-	// Clean up Redis session
-	_ = h.cache.Del(c.Request.Context(), h.sessionKey(req.UploadID))
-	_ = h.cache.Del(c.Request.Context(), h.hashKey(accountID, session.FileHash))
-
-	urlPath := fmt.Sprintf("/static/videos/%d/%s/%s.mp4", accountID, date, filename)
-	playURL := buildAbsoluteURL(c, urlPath)
-
-	c.JSON(http.StatusOK, gin.H{
-		"url":      playURL,
-		"play_url": playURL,
-	})
+func uploadStorageError(c *gin.Context, err error) {
+	if errors.Is(err, storage.ErrUploadNotFound) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "video upload no longer exists"})
+		return
+	}
+	log.Printf("R2 video upload: %v", err)
+	c.JSON(http.StatusBadGateway, gin.H{"error": "R2 video storage request failed"})
 }

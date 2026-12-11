@@ -2,426 +2,219 @@ package video
 
 import (
 	"bytes"
-	"crypto/md5"
-	"crypto/rand"
-	"encoding/hex"
+	"context"
 	"encoding/json"
-	"fmt"
-	"mime/multipart"
+	"errors"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 
 	rediscache "feedsystem_video_go/internal/middleware/redis"
+	"feedsystem_video_go/internal/storage"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	goredis "github.com/redis/go-redis/v9"
 )
 
-// ── helpers ──
+const (
+	firstMD5 = "c9d4bfa43445068130966f3cd67a3ad0"
+	lastMD5  = "0cc175b9c0f1b6a831c399e269772661"
+)
 
-const testAccountID uint = 1
+type multipartStorageStub struct {
+	creates      int
+	completes    int
+	parts        []storage.Part
+	completed    []storage.Part
+	missing      bool
+	loseResponse bool
+	objectSize   int64
+	signedSizes  map[int]int64
+}
 
-func setupTestEnv(t *testing.T) (*ChunkUploadHandler, func()) {
+func (r *multipartStorageStub) CreateVideoUpload(context.Context, string) (string, error) {
+	r.creates++
+	r.missing = false
+	return "r2-upload-id", nil
+}
+
+func (r *multipartStorageStub) PresignPart(_ context.Context, _, _ string, number int, size int64, _ string) (string, error) {
+	r.signedSizes[number] = size
+	return "https://s3.example.com/signed", nil
+}
+
+func (r *multipartStorageStub) ListParts(context.Context, string, string) ([]storage.Part, error) {
+	if r.missing {
+		return nil, storage.ErrUploadNotFound
+	}
+	return r.parts, nil
+}
+
+func (r *multipartStorageStub) CompleteUpload(_ context.Context, _, _ string, parts []storage.Part) error {
+	r.completes++
+	r.missing = true
+	r.completed = parts
+	for _, part := range parts {
+		r.objectSize += part.Size
+	}
+	if r.loseResponse {
+		return errors.New("response lost after completion")
+	}
+	return nil
+}
+
+func (r *multipartStorageStub) ObjectSize(context.Context, string) (int64, error) {
+	if r.objectSize == 0 {
+		return 0, storage.ErrUploadNotFound
+	}
+	return r.objectSize, nil
+}
+
+func (r *multipartStorageStub) AbortUpload(context.Context, string, string) error {
+	return nil
+}
+
+func (r *multipartStorageStub) PublicURL(key string) string {
+	return "https://media.example.com/" + key
+}
+
+func testChunkHandler(t *testing.T) (*ChunkUploadHandler, *multipartStorageStub) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-
-	mr, err := miniredis.Run()
-	if err != nil {
-		t.Fatalf("start miniredis: %v", err)
-	}
-
-	client := rediscache.NewClient(
-		goredis.NewClient(&goredis.Options{Addr: mr.Addr()}),
-		"",
-	)
-	handler := NewChunkUploadHandler(client)
-
-	origDir, _ := os.Getwd()
-	tmpDir, err := os.MkdirTemp("", "chunk-upload-test-*")
-	if err != nil {
-		t.Fatalf("create temp dir: %v", err)
-	}
-	if err := os.Chdir(tmpDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
-
-	cleanup := func() {
-		os.Chdir(origDir)
-		os.RemoveAll(tmpDir)
-		client.Close()
-		mr.Close()
-	}
-	return handler, cleanup
+	server := miniredis.RunT(t)
+	client := rediscache.NewClient(goredis.NewClient(&goredis.Options{Addr: server.Addr()}), "test:")
+	t.Cleanup(func() { _ = client.Close() })
+	r2 := &multipartStorageStub{signedSizes: make(map[int]int64)}
+	return &ChunkUploadHandler{cache: client, storage: r2}, r2
 }
 
-func newJSONContext(t *testing.T, path string, body interface{}) (*gin.Context, *httptest.ResponseRecorder) {
+func uploadReq(t *testing.T, handler gin.HandlerFunc, account uint, input any, expected int) *httptest.ResponseRecorder {
 	t.Helper()
-	b, err := json.Marshal(body)
+	data, err := json.Marshal(input)
 	if err != nil {
-		t.Fatalf("marshal: %v", err)
+		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
-	req.Header.Set("Content-Type", "application/json")
-	req.Host = "localhost"
-
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	c.Request = req
-	c.Set("accountID", testAccountID)
-	return c, rec
+	c.Request = httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(data))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("accountID", account)
+	handler(c)
+	if rec.Code != expected {
+		t.Fatalf("status = %d, want %d, body = %s", rec.Code, expected, rec.Body.String())
+	}
+	return rec
 }
 
-func newMultipartContext(t *testing.T, path string, fields map[string]string, fileContent []byte) (*gin.Context, *httptest.ResponseRecorder) {
+func readUploadStatus(t *testing.T, rec *httptest.ResponseRecorder) chunkUploadStatus {
 	t.Helper()
-	var buf bytes.Buffer
-	writer := multipart.NewWriter(&buf)
-
-	for k, v := range fields {
-		if err := writer.WriteField(k, v); err != nil {
-			t.Fatalf("write field %s: %v", k, err)
-		}
+	var status chunkUploadStatus
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
 	}
-	part, err := writer.CreateFormFile("file", "chunk.bin")
-	if err != nil {
-		t.Fatalf("create form file: %v", err)
-	}
-	if _, err := part.Write(fileContent); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	writer.Close()
-
-	req := httptest.NewRequest(http.MethodPost, path, &buf)
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	req.Host = "localhost"
-
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = req
-	c.Set("accountID", testAccountID)
-	return c, rec
+	return status
 }
 
-func computeMD5(data []byte) string {
-	h := md5.Sum(data)
-	return hex.EncodeToString(h[:])
-}
-
-func parseJSON(t *testing.T, rec *httptest.ResponseRecorder) map[string]interface{} {
-	t.Helper()
-	var m map[string]interface{}
-	if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
-		t.Fatalf("parse json: %v, body: %s", err, rec.Body.String())
-	}
-	return m
-}
-
-func makeTestChunks(t *testing.T, totalChunks, chunkSize int) ([][]byte, []string, string) {
-	t.Helper()
-	chunks := make([][]byte, totalChunks)
-	chunkHashes := make([]string, totalChunks)
-	var full bytes.Buffer
-	for i := 0; i < totalChunks; i++ {
-		data := make([]byte, chunkSize)
-		if _, err := rand.Read(data); err != nil {
-			t.Fatalf("rand read: %v", err)
-		}
-		chunks[i] = data
-		chunkHashes[i] = computeMD5(data)
-		full.Write(data)
-	}
-	return chunks, chunkHashes, computeMD5(full.Bytes())
-}
-
-func initUpload(t *testing.T, h *ChunkUploadHandler, filename string, fileSize int64, chunkSize int64, totalChunks int, fileHash string) string {
-	t.Helper()
-	c, rec := newJSONContext(t, "/video/chunk/init", InitChunkUploadRequest{
-		Filename:    filename,
-		FileSize:    fileSize,
-		ChunkSize:   chunkSize,
-		TotalChunks: totalChunks,
-		FileHash:    fileHash,
-	})
-	h.InitChunkUpload(c)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("init: expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-	}
-	resp := parseJSON(t, rec)
-	return resp["upload_id"].(string)
-}
-
-func uploadChunk(t *testing.T, h *ChunkUploadHandler, uploadID string, chunkIndex int, chunkHash string, chunkData []byte) {
-	t.Helper()
-	c, rec := newMultipartContext(t, "/video/chunk/upload", map[string]string{
-		"upload_id":   uploadID,
-		"chunk_index": fmt.Sprintf("%d", chunkIndex),
-		"chunk_hash":  chunkHash,
-	}, chunkData)
-	h.UploadChunk(c)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("upload chunk %d: expected 200, got %d, body: %s", chunkIndex, rec.Code, rec.Body.String())
+func validUploadManifest() InitChunkUploadRequest {
+	return InitChunkUploadRequest{
+		Filename:   "clip.MP4",
+		FileSize:   ChunkSize + 1,
+		FileHash:   "686fc96a0279894ecd94b81241892faf",
+		PartHashes: []string{firstMD5, lastMD5},
 	}
 }
 
-func completeUpload(t *testing.T, h *ChunkUploadHandler, uploadID string) map[string]interface{} {
-	t.Helper()
-	c, rec := newJSONContext(t, "/video/chunk/complete", CompleteChunkUploadRequest{UploadID: uploadID})
-	h.CompleteChunkUpload(c)
-	return parseJSON(t, rec)
-}
+func TestR2MultipartUploadResumesAndCompletes(t *testing.T) {
+	h, r2 := testChunkHandler(t)
+	manifest := validUploadManifest()
 
-// readMergedFile extracts the file path from the response URL and reads it.
-// URL format: http://localhost/static/videos/<accountID>/<date>/<name>.mp4
-func readMergedFile(t *testing.T, resp map[string]interface{}) []byte {
-	t.Helper()
-	urlStr := resp["url"].(string)
-	idx := len("http://localhost/static/")
-	fsPath := filepath.Join(".run", "uploads", urlStr[idx:])
-	data, err := os.ReadFile(fsPath)
-	if err != nil {
-		t.Fatalf("read merged file %s: %v", fsPath, err)
-	}
-	return data
-}
-
-// ── tests ──
-
-func TestFullChunkUploadFlow(t *testing.T) {
-	h, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	chunkSize := 1024
-	totalChunks := 3
-	chunks, chunkHashes, fileHash := makeTestChunks(t, totalChunks, chunkSize)
-
-	uploadID := initUpload(t, h, "test.mp4", int64(totalChunks*chunkSize), int64(chunkSize), totalChunks, fileHash)
-
-	for i := 0; i < totalChunks; i++ {
-		uploadChunk(t, h, uploadID, i, chunkHashes[i], chunks[i])
+	initial := readUploadStatus(t, uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusOK))
+	if initial.ChunkSize != ChunkSize || initial.TotalChunks != 2 || len(initial.PendingParts) != 2 ||
+		r2.signedSizes[1] != ChunkSize || r2.signedSizes[2] != 1 ||
+		initial.PendingParts[1].ContentMD5 != "DMF1ucDxtqgxw5niaXcmYQ==" {
+		t.Fatalf("unexpected initial status: %+v, sizes: %v", initial, r2.signedSizes)
 	}
 
-	c, rec := newJSONContext(t, "/video/chunk/complete", CompleteChunkUploadRequest{UploadID: uploadID})
-	h.CompleteChunkUpload(c)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("complete: expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-	}
-	resp := parseJSON(t, rec)
-	if resp["url"] == nil || resp["play_url"] == nil {
-		t.Fatal("complete response missing url or play_url")
-	}
-
-	// verify merged file content matches original chunks
-	merged := readMergedFile(t, resp)
-	var expected bytes.Buffer
-	for _, ch := range chunks {
-		expected.Write(ch)
-	}
-	if !bytes.Equal(merged, expected.Bytes()) {
-		t.Fatalf("merged file content mismatch: got %d bytes, want %d bytes", len(merged), expected.Len())
+	part1 := storage.Part{Number: 1, Size: ChunkSize, ETag: `"` + firstMD5 + `"`}
+	part2 := storage.Part{Number: 2, Size: 1, ETag: `"` + lastMD5 + `"`}
+	r2.parts = []storage.Part{part1}
+	resumed := readUploadStatus(t, uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusOK))
+	if r2.creates != 1 || resumed.UploadID != initial.UploadID || len(resumed.UploadedParts) != 1 ||
+		resumed.UploadedParts[0] != 1 || len(resumed.PendingParts) != 1 || resumed.PendingParts[0].Number != 2 {
+		t.Fatalf("unexpected resumed status: %+v", resumed)
 	}
 
-	// verify temp dir cleaned up
-	tmpDir := filepath.Join(".run", "uploads", "tmp", uploadID)
-	if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
-		t.Fatalf("temp dir should be removed: %s", tmpDir)
+	req := chunkUploadRequest{UploadID: initial.UploadID}
+	uploadReq(t, h.ChunkStatus, 2, req, http.StatusNotFound)
+	uploadReq(t, h.CompleteChunkUpload, 2, req, http.StatusNotFound)
+	uploadReq(t, h.CompleteChunkUpload, 1, req, http.StatusConflict)
+
+	// R2 returns the ETags and sizes. Invalid parts must be uploaded again.
+	r2.parts = []storage.Part{part1, {Number: 2, Size: 2, ETag: part2.ETag}}
+	status := readUploadStatus(t, uploadReq(t, h.ChunkStatus, 1, req, http.StatusOK))
+	if len(status.PendingParts) != 1 || status.PendingParts[0].Number != 2 {
+		t.Fatalf("wrong-sized part was trusted: %+v", status)
+	}
+	r2.parts = []storage.Part{part1, {Number: 2, Size: 1, ETag: part1.ETag}}
+	uploadReq(t, h.CompleteChunkUpload, 1, req, http.StatusConflict)
+
+	r2.parts = []storage.Part{part2, part1}
+	r2.loseResponse = true
+	complete := uploadReq(t, h.CompleteChunkUpload, 1, req, http.StatusOK)
+	if r2.completes != 1 || len(r2.completed) != 2 || r2.completed[0] != part1 || r2.completed[1] != part2 ||
+		!strings.Contains(complete.Body.String(), "https://media.example.com/videos/1/") {
+		t.Fatalf("unexpected completion: %s, ordered parts: %v", complete.Body, r2.completed)
+	}
+	retry := uploadReq(t, h.CompleteChunkUpload, 1, req, http.StatusOK)
+	if r2.completes != 1 || retry.Body.String() != complete.Body.String() {
+		t.Fatalf("unexpected completion retry: %s", retry.Body)
+	}
+	status = readUploadStatus(t, uploadReq(t, h.ChunkStatus, 1, req, http.StatusOK))
+	if len(status.UploadedParts) != 2 || len(status.PendingParts) != 0 || status.PlayURL == "" {
+		t.Fatalf("unexpected completed status: %+v", status)
 	}
 }
 
-func TestBreakpointResume(t *testing.T) {
-	h, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	chunkSize := 512
-	totalChunks := 4
-	chunks, chunkHashes, fileHash := makeTestChunks(t, totalChunks, chunkSize)
-
-	uploadID := initUpload(t, h, "resume.mp4", int64(totalChunks*chunkSize), int64(chunkSize), totalChunks, fileHash)
-
-	// upload first 2 chunks
-	for i := 0; i < 2; i++ {
-		uploadChunk(t, h, uploadID, i, chunkHashes[i], chunks[i])
-	}
-
-	// re-init with same file_hash → should resume existing session
-	c, rec := newJSONContext(t, "/video/chunk/init", InitChunkUploadRequest{
-		Filename:    "resume.mp4",
-		FileSize:    int64(totalChunks * chunkSize),
-		ChunkSize:   int64(chunkSize),
-		TotalChunks: totalChunks,
-		FileHash:    fileHash,
-	})
-	h.InitChunkUpload(c)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("re-init: expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-	}
-	resp := parseJSON(t, rec)
-
-	resumedID := resp["upload_id"].(string)
-	if resumedID != uploadID {
-		t.Fatalf("resume should return same upload_id: got %s, want %s", resumedID, uploadID)
-	}
-
-	chunkList := resp["uploaded_chunks"].([]interface{})
-	if len(chunkList) != 2 {
-		t.Fatalf("expected 2 uploaded chunks on resume, got %d", len(chunkList))
-	}
-
-	// upload remaining chunks and complete
-	for i := 2; i < totalChunks; i++ {
-		uploadChunk(t, h, uploadID, i, chunkHashes[i], chunks[i])
-	}
-
-	resp = completeUpload(t, h, uploadID)
-	merged := readMergedFile(t, resp)
-	var expected bytes.Buffer
-	for _, ch := range chunks {
-		expected.Write(ch)
-	}
-	if !bytes.Equal(merged, expected.Bytes()) {
-		t.Fatalf("merged file mismatch after resume")
+func TestR2UploadRestartsWhenStorageSessionExpires(t *testing.T) {
+	h, r2 := testChunkHandler(t)
+	manifest := validUploadManifest()
+	initial := readUploadStatus(t, uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusOK))
+	r2.missing = true
+	uploadReq(t, h.ChunkStatus, 1, chunkUploadRequest{UploadID: initial.UploadID}, http.StatusNotFound)
+	restarted := readUploadStatus(t, uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusOK))
+	if r2.creates != 2 || len(restarted.PendingParts) != 2 {
+		t.Fatalf("expected a replacement R2 upload: %+v", restarted)
 	}
 }
 
-func TestIdempotentChunkUpload(t *testing.T) {
-	h, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	chunkSize := 256
-	totalChunks := 2
-	chunks, chunkHashes, fileHash := makeTestChunks(t, totalChunks, chunkSize)
-
-	uploadID := initUpload(t, h, "idempotent.mp4", int64(totalChunks*chunkSize), int64(chunkSize), totalChunks, fileHash)
-
-	// upload chunk 0 twice — both should succeed
-	uploadChunk(t, h, uploadID, 0, chunkHashes[0], chunks[0])
-	uploadChunk(t, h, uploadID, 0, chunkHashes[0], chunks[0])
-
-	uploadChunk(t, h, uploadID, 1, chunkHashes[1], chunks[1])
-
-	c, rec := newJSONContext(t, "/video/chunk/complete", CompleteChunkUploadRequest{UploadID: uploadID})
-	h.CompleteChunkUpload(c)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("complete: expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestHashMismatch(t *testing.T) {
-	h, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	chunkSize := 256
-	totalChunks := 1
-	chunks, _, fileHash := makeTestChunks(t, totalChunks, chunkSize)
-
-	uploadID := initUpload(t, h, "hashfail.mp4", int64(chunkSize), int64(chunkSize), totalChunks, fileHash)
-
-	// upload with wrong hash
-	c, rec := newMultipartContext(t, "/video/chunk/upload", map[string]string{
-		"upload_id":   uploadID,
-		"chunk_index": "0",
-		"chunk_hash":  "deadbeef000000000000000000000000",
-	}, chunks[0])
-	h.UploadChunk(c)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for hash mismatch, got %d", rec.Code)
-	}
-	resp := parseJSON(t, rec)
-	if resp["error"] != "chunk hash mismatch" {
-		t.Fatalf("unexpected error: %v", resp["error"])
-	}
-	if resp["expected"] == nil || resp["actual"] == nil {
-		t.Fatal("response should contain expected and actual hash")
-	}
-	actualHash := computeMD5(chunks[0])
-	if resp["actual"] != actualHash {
-		t.Fatalf("actual hash: got %v, want %s", resp["actual"], actualHash)
+func TestR2UploadValidatesManifest(t *testing.T) {
+	h, r2 := testChunkHandler(t)
+	manifest := validUploadManifest()
+	manifest.FileSize = maxVideoSize + 1
+	uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusBadRequest)
+	manifest = validUploadManifest()
+	manifest.Filename = "clip.webm"
+	uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusBadRequest)
+	manifest = validUploadManifest()
+	manifest.PartHashes = []string{firstMD5}
+	uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusBadRequest)
+	manifest = validUploadManifest()
+	manifest.PartHashes[0] = "not-a-md5"
+	uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusBadRequest)
+	if r2.creates != 0 {
+		t.Fatalf("invalid requests created %d uploads", r2.creates)
 	}
 
-	// retry with correct hash should succeed
-	uploadChunk(t, h, uploadID, 0, actualHash, chunks[0])
-}
-
-func TestIncompleteMerge(t *testing.T) {
-	h, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	chunkSize := 128
-	totalChunks := 5
-	chunks, chunkHashes, fileHash := makeTestChunks(t, totalChunks, chunkSize)
-
-	uploadID := initUpload(t, h, "incomplete.mp4", int64(totalChunks*chunkSize), int64(chunkSize), totalChunks, fileHash)
-
-	// upload only 3 out of 5
-	for i := 0; i < 3; i++ {
-		uploadChunk(t, h, uploadID, i, chunkHashes[i], chunks[i])
+	manifest = validUploadManifest()
+	manifest.FileSize = 1
+	manifest.FileHash = lastMD5
+	manifest.PartHashes = []string{lastMD5}
+	status := readUploadStatus(t, uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusOK))
+	if status.TotalChunks != 1 || r2.signedSizes[1] != 1 {
+		t.Fatalf("expected a one-byte final part: %+v", status)
 	}
-
-	c, rec := newJSONContext(t, "/video/chunk/complete", CompleteChunkUploadRequest{UploadID: uploadID})
-	h.CompleteChunkUpload(c)
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for incomplete, got %d", rec.Code)
-	}
-	resp := parseJSON(t, rec)
-	if resp["error"] != "not all chunks uploaded" {
-		t.Fatalf("unexpected error: %v", resp["error"])
-	}
-	if int(resp["missing"].(float64)) != 2 {
-		t.Fatalf("expected missing=2, got %v", resp["missing"])
-	}
-	if int(resp["completed"].(float64)) != 3 {
-		t.Fatalf("expected completed=3, got %v", resp["completed"])
-	}
-	if int(resp["total"].(float64)) != 5 {
-		t.Fatalf("expected total=5, got %v", resp["total"])
-	}
-
-	// upload remaining and retry
-	for i := 3; i < totalChunks; i++ {
-		uploadChunk(t, h, uploadID, i, chunkHashes[i], chunks[i])
-	}
-	c, rec = newJSONContext(t, "/video/chunk/complete", CompleteChunkUploadRequest{UploadID: uploadID})
-	h.CompleteChunkUpload(c)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("complete after fix: expected 200, got %d, body: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestChunkStatus(t *testing.T) {
-	h, cleanup := setupTestEnv(t)
-	defer cleanup()
-
-	chunkSize := 256
-	totalChunks := 3
-	chunks, chunkHashes, fileHash := makeTestChunks(t, totalChunks, chunkSize)
-
-	uploadID := initUpload(t, h, "status.mp4", int64(totalChunks*chunkSize), int64(chunkSize), totalChunks, fileHash)
-
-	assertStatus := func(wantCount int) {
-		t.Helper()
-		c, rec := newJSONContext(t, "/video/chunk/status", ChunkStatusRequest{UploadID: uploadID})
-		h.ChunkStatus(c)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("status: expected 200, got %d", rec.Code)
-		}
-		resp := parseJSON(t, rec)
-		list, _ := resp["uploaded_chunks"].([]interface{})
-		if len(list) != wantCount {
-			t.Fatalf("expected %d uploaded chunks, got %d", wantCount, len(list))
-		}
-		if int(resp["total_chunks"].(float64)) != totalChunks {
-			t.Fatalf("expected total_chunks=%d", totalChunks)
-		}
-	}
-
-	assertStatus(0)
-
-	uploadChunk(t, h, uploadID, 0, chunkHashes[0], chunks[0])
-	assertStatus(1)
-
-	uploadChunk(t, h, uploadID, 1, chunkHashes[1], chunks[1])
-	uploadChunk(t, h, uploadID, 2, chunkHashes[2], chunks[2])
-	assertStatus(3)
+	manifest.PartHashes[0] = firstMD5
+	uploadReq(t, h.InitChunkUpload, 1, manifest, http.StatusConflict)
 }

@@ -14,6 +14,7 @@ type Config struct {
 	Database            DatabaseConfig      `yaml:"database"`
 	Redis               RedisConfig         `yaml:"redis"`
 	RabbitMQ            RabbitMQConfig      `yaml:"rabbitmq"`
+	R2                  R2Config            `yaml:"r2"`
 	ObservabilityConfig ObservabilityConfig `yaml:"observability"`
 }
 
@@ -41,6 +42,14 @@ type RabbitMQConfig struct {
 	Port     int    `yaml:"port"`
 	Username string `yaml:"username"`
 	Password string `yaml:"password"`
+}
+
+type R2Config struct {
+	Endpoint        string `yaml:"endpoint"`
+	Bucket          string `yaml:"bucket"`
+	AccessKeyID     string `yaml:"access_key_id"`
+	SecretAccessKey string `yaml:"secret_access_key"`
+	PublicURL       string `yaml:"public_url"`
 }
 
 type ObservabilityConfig struct {
@@ -125,6 +134,21 @@ func ApplyEnvOverrides(cfg *Config) {
 	}
 	if v := os.Getenv("RABBITMQ_PASS"); v != "" {
 		cfg.RabbitMQ.Password = v
+	}
+	if v := os.Getenv("R2_ENDPOINT"); v != "" {
+		cfg.R2.Endpoint = v
+	}
+	if v := os.Getenv("R2_BUCKET"); v != "" {
+		cfg.R2.Bucket = v
+	}
+	if v := os.Getenv("R2_ACCESS_KEY_ID"); v != "" {
+		cfg.R2.AccessKeyID = v
+	}
+	if v := os.Getenv("R2_SECRET_ACCESS_KEY"); v != "" {
+		cfg.R2.SecretAccessKey = v
+	}
+	if v := os.Getenv("R2_PUBLIC_URL"); v != "" {
+		cfg.R2.PublicURL = v
 	}
 }
 
