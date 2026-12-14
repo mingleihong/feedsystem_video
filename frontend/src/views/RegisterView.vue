@@ -18,7 +18,7 @@ async function submit() {
   const username = form.username.trim()
   const password = form.password.trim()
   if (!username || !password) {
-    toast.error('请输入 username 和 password')
+    toast.error('请输入用户名和密码')
     return
   }
 
@@ -38,29 +38,20 @@ async function submit() {
 
 <template>
   <AppShell>
-    <div class="grid two">
-      <div class="card">
-        <p class="title">注册</p>
-        <p class="subtle">创建新账号（对应后端 `/account/register`）。</p>
-        <div class="grid" style="margin-top: 12px">
-          <div>
-            <label>username</label>
-            <input v-model.trim="form.username" autocomplete="username" />
-          </div>
-          <div>
-            <label>password</label>
-            <input v-model.trim="form.password" type="password" autocomplete="new-password" />
-          </div>
-          <div class="row" style="justify-content: flex-end">
-            <button class="primary" type="button" :disabled="busy" @click="submit">注册</button>
-          </div>
+    <div class="card account-form">
+      <h1>注册账号</h1>
+      <form @submit.prevent="submit">
+        <div>
+          <label for="register-username">用户名</label>
+          <input id="register-username" v-model.trim="form.username" autocomplete="username" required />
         </div>
-      </div>
-
-      <div class="card">
-        <p class="title">提示</p>
-        <p class="muted">注册成功后会跳回「账号」页进行登录。</p>
-      </div>
+        <div>
+          <label for="register-password">密码</label>
+          <input id="register-password" v-model.trim="form.password" type="password" autocomplete="new-password" required />
+        </div>
+        <button class="primary" type="submit" :disabled="busy">{{ busy ? '注册中…' : '注册' }}</button>
+      </form>
+      <div class="form-links"><RouterLink to="/account">返回登录</RouterLink></div>
     </div>
   </AppShell>
 </template>

@@ -1,363 +1,238 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '../stores/auth'
 import { useSocialStore } from '../stores/social'
+import AppIcon from './AppIcon.vue'
 import Toaster from './Toaster.vue'
+import UserAvatar from './UserAvatar.vue'
 
-const props = defineProps<{ full?: boolean }>()
+defineProps<{ full?: boolean }>()
 
 const auth = useAuthStore()
 const social = useSocialStore()
 const router = useRouter()
 const route = useRoute()
+const search = ref('')
 
-const search = ref(typeof route.query.q === 'string' ? route.query.q : '')
-watch(
-  () => route.query.q,
-  (v) => {
-    search.value = typeof v === 'string' ? v : ''
-  },
-)
+const navigation = computed(() => [
+  { to: '/', label: '推荐', icon: 'home' },
+  { to: '/hot', label: '热榜', icon: 'flame' },
+  { to: '/video', label: '发布', icon: 'plus' },
+  ...(auth.isLoggedIn ? [{ to: '/messages', label: '私信', icon: 'message' }] : []),
+  { to: '/account', label: '我的', icon: 'user' },
+])
 
-watch(
-  () => auth.isLoggedIn,
-  (v) => {
-    if (v) void social.refreshMine()
-    else social.clear()
-  },
-  { immediate: true },
-)
+const username = computed(() => auth.claims?.username ?? '')
+const accountId = computed(() => auth.claims?.account_id)
 
-const userLabel = computed(() => {
-  if (!auth.isLoggedIn) return '未登录'
-  const username = auth.claims?.username ?? '(unknown)'
-  const accountId = auth.claims?.account_id
-  return accountId ? `${username} #${accountId}` : username
-})
+watch(() => route.query.q, (value) => {
+  search.value = typeof value === 'string' ? value : ''
+}, { immediate: true })
 
-async function onSearch() {
+watch(() => auth.isLoggedIn, (loggedIn) => {
+  if (loggedIn) void social.refreshMine()
+  else social.clear()
+}, { immediate: true })
+
+function onSearch() {
   const q = search.value.trim()
-  await router.push({ path: '/', query: q ? { q } : {} })
+  void router.push({ path: '/', query: q ? { q } : {} })
 }
 
-async function goLogin() {
-  await router.push('/account')
-}
-
-async function goSettings() {
-  await router.push('/settings')
+function clearSearch() {
+  search.value = ''
+  if (route.query.q) onSearch()
 }
 </script>
 
 <template>
-  <div class="dy-shell">
-    <aside class="dy-aside">
-      <RouterLink class="dy-logo" to="/">ShortVideo</RouterLink>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <RouterLink class="brand" to="/">
+        <span class="brand-icon"><AppIcon name="play" :size="21" /></span>
+        <span>video</span>
+      </RouterLink>
 
-      <nav class="dy-nav">
-        <RouterLink class="dy-nav-link" to="/">推荐</RouterLink>
-        <RouterLink class="dy-nav-link" to="/hot">热榜</RouterLink>
-        <RouterLink class="dy-nav-link" to="/video">发布</RouterLink>
-        <RouterLink class="dy-nav-link" to="/account">账号</RouterLink>
-        <RouterLink v-if="auth.isLoggedIn" class="dy-nav-link" to="/messages">私信</RouterLink>
-        <RouterLink class="dy-nav-link" to="/settings">设置</RouterLink>
+      <nav class="sidebar-nav" aria-label="主导航">
+        <RouterLink v-for="item in navigation" :key="item.to" class="nav-link" :to="item.to">
+          <AppIcon :name="item.icon" :size="21" />{{ item.label }}
+        </RouterLink>
       </nav>
 
-      <div class="dy-aside-foot">
-        <div class="dy-user">
-          <span class="dy-user-dot" :class="auth.isLoggedIn ? 'ok' : 'bad'" />
-          <span class="dy-user-name">{{ userLabel }}</span>
-        </div>
-        <div class="dy-user-actions">
-          <button v-if="!auth.isLoggedIn" class="dy-btn dy-btn-primary" type="button" @click="goLogin">登录</button>
-          <button v-else class="dy-btn dy-btn-primary" type="button" @click="goSettings">设置</button>
-        </div>
+      <div class="sidebar-account">
+        <RouterLink v-if="auth.isLoggedIn" class="profile-link" to="/settings" title="账号设置">
+          <UserAvatar :username="username" :id="accountId" :size="34" />
+          <span>{{ username }}</span>
+          <AppIcon name="settings" :size="18" />
+        </RouterLink>
+        <RouterLink v-else class="nav-link" to="/account">
+          <AppIcon name="user" :size="20" />登录账号
+        </RouterLink>
       </div>
     </aside>
 
-    <div class="dy-main">
-      <header class="dy-topbar">
-        <div class="dy-top-left">
-          <div class="dy-tabs-hint">{{ route.name }}</div>
-        </div>
+    <header class="topbar">
+      <RouterLink class="brand compact" to="/" aria-label="video 首页">
+        <span class="brand-icon"><AppIcon name="play" :size="18" /></span>
+        <span>video</span>
+      </RouterLink>
 
-        <div class="dy-search">
-          <input v-model="search" class="dy-search-input" placeholder="搜索标题 / 作者（本地过滤）" @keydown.enter="onSearch" />
-          <button class="dy-btn dy-btn-primary" type="button" @click="onSearch">搜索</button>
-        </div>
+      <form class="search" role="search" @submit.prevent="onSearch">
+        <AppIcon name="search" :size="19" />
+        <input v-model="search" type="search" aria-label="搜索视频或创作者" placeholder="搜索视频或创作者" />
+        <button v-if="search" class="clear-search" type="button" aria-label="清除搜索" @click="clearSearch">
+          <AppIcon name="close" :size="16" />
+        </button>
+        <button class="submit-search" type="submit"><span>搜索</span><AppIcon name="right" :size="17" /></button>
+      </form>
 
-        <div class="dy-top-right">
-          <RouterLink class="dy-btn dy-btn-ghost" to="/video">+ 发布视频</RouterLink>
-        </div>
-      </header>
-
-      <nav class="dy-mobile-nav">
-        <RouterLink class="dy-mobile-link" to="/">推荐</RouterLink>
-        <RouterLink class="dy-mobile-link" to="/hot">热榜</RouterLink>
-        <RouterLink class="dy-mobile-link" to="/video">发布</RouterLink>
-        <RouterLink v-if="auth.isLoggedIn" class="dy-mobile-link" to="/messages">私信</RouterLink>
-        <RouterLink class="dy-mobile-link" to="/account">账号</RouterLink>
-      </nav>
-
-      <div class="dy-content" :class="props.full ? 'full' : 'padded'">
-        <template v-if="props.full">
-          <slot />
-        </template>
-        <template v-else>
-          <div class="container">
-            <slot />
-          </div>
-        </template>
+      <div class="top-actions">
+        <RouterLink class="publish-link" to="/video"><AppIcon name="plus" :size="18" />发布视频</RouterLink>
+        <RouterLink v-if="auth.isLoggedIn" class="top-profile" to="/account" aria-label="我的主页">
+          <UserAvatar :username="username" :id="accountId" :size="34" />
+        </RouterLink>
+        <RouterLink v-else class="login-link" to="/account">登录</RouterLink>
       </div>
-    </div>
+    </header>
+
+    <main class="app-content" :class="{ full }">
+      <slot v-if="full" />
+      <div v-else class="container"><slot /></div>
+    </main>
+
+    <nav class="mobile-nav" aria-label="主导航">
+      <RouterLink v-for="item in navigation" :key="item.to" class="mobile-link" :class="{ 'mobile-publish': item.to === '/video' }" :to="item.to">
+        <AppIcon :name="item.icon" :size="21" />{{ item.label }}
+      </RouterLink>
+    </nav>
 
     <Toaster />
   </div>
 </template>
 
 <style scoped>
-.dy-shell {
+.app-shell {
   height: 100vh;
+  height: 100dvh;
   display: grid;
-  grid-template-columns: 232px 1fr;
-  background: transparent;
+  grid-template-columns: 208px minmax(0, 1fr);
+  grid-template-rows: 68px minmax(0, 1fr);
+  background: var(--bg);
 }
 
-.dy-aside {
+.sidebar {
+  grid-row: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 34px;
+  padding: 17px 14px;
+  background: var(--bg-soft);
   border-right: 1px solid var(--border);
-  background: rgba(12, 16, 23, 0.78);
-  backdrop-filter: blur(18px);
-  padding: 14px 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
 }
 
-.dy-logo {
-  font-weight: 900;
-  letter-spacing: 0;
-  font-size: 18px;
-  padding: 10px 10px;
-  border-radius: 8px;
-  background: rgba(43, 161, 255, 0.1);
-  border: 1px solid rgba(43, 161, 255, 0.22);
-  text-decoration: none;
-}
-
-.dy-nav {
+.brand { display: inline-flex; width: fit-content; align-items: center; gap: 11px; padding-inline: 9px; font-size: 23px; font-weight: 850; white-space: nowrap; }
+.brand-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
   display: grid;
-  gap: 8px;
+  place-items: center;
+  border-radius: 11px;
+  color: #161127;
+  background: linear-gradient(145deg, #d0bfff, #9b7cf5);
 }
 
-.dy-nav-link {
-  padding: 10px 10px;
-  border-radius: 8px;
-  border: 1px solid transparent;
-  background: rgba(255, 255, 255, 0.04);
-  color: rgba(246, 248, 251, 0.86);
-  text-decoration: none;
-}
-
-.dy-nav-link.router-link-active {
-  border-color: rgba(43, 161, 255, 0.42);
-  background: rgba(43, 161, 255, 0.14);
-  color: rgba(246, 248, 251, 0.96);
-}
-
-.dy-aside-foot {
-  margin-top: auto;
-  display: grid;
-  gap: 10px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
-}
-
-.dy-user {
+.brand.compact { display: none; }
+.sidebar-nav { display: grid; gap: 5px; }
+.nav-link, .profile-link {
   display: flex;
-  gap: 10px;
   align-items: center;
-}
-
-.dy-user-dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.25);
-  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
-}
-
-.dy-user-dot.ok {
-  background: rgba(34, 197, 94, 1);
-  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.14);
-}
-
-.dy-user-dot.bad {
-  background: rgba(255, 93, 115, 1);
-  box-shadow: 0 0 0 3px rgba(255, 93, 115, 0.14);
-}
-
-.dy-user-name {
-  font-size: 13px;
-  color: var(--text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.dy-user-actions {
-  display: flex;
-  gap: 10px;
-}
-
-.dy-btn {
-  appearance: none;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text);
-  border-radius: 8px;
-  padding: 10px 12px;
-  cursor: pointer;
-  text-decoration: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  justify-content: center;
-  font-size: 13px;
-}
-
-.dy-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
-}
-
-.dy-btn-primary {
-  border-color: rgba(43, 161, 255, 0.5);
-  background: rgba(43, 161, 255, 0.16);
-}
-
-.dy-btn-primary:hover {
-  background: rgba(43, 161, 255, 0.24);
-}
-
-.dy-btn-ghost {
-  border-color: var(--border);
-  background: rgba(255, 255, 255, 0.045);
-}
-
-.dy-main {
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.dy-topbar {
-  height: 56px;
-  border-bottom: 1px solid var(--border);
-  background: rgba(12, 16, 23, 0.68);
-  backdrop-filter: blur(18px);
-  display: grid;
-  grid-template-columns: 180px 1fr 180px;
   gap: 12px;
-  align-items: center;
-  padding: 0 14px;
-}
-
-.dy-tabs-hint {
-  font-size: 12px;
+  min-height: 46px;
+  padding: 8px 12px;
+  border-radius: 10px;
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0;
+  font-size: 14px;
+  font-weight: 650;
 }
 
-.dy-search {
+.nav-link:hover, .profile-link:hover { background: var(--panel-2); color: var(--text); }
+.nav-link.router-link-active { color: #d5c7ff; background: var(--accent-soft); }
+.sidebar-account { margin-top: auto; border-top: 1px solid var(--border); padding-top: 13px; }
+.profile-link { gap: 9px; padding-inline: 6px; }
+.profile-link span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-link svg { flex: none; }
+
+.topbar {
+  grid-column: 2;
   display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 10px;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  max-width: 680px;
-  width: 100%;
+  gap: 22px;
+  padding: 0 clamp(20px, 3vw, 44px);
+  border-bottom: 1px solid var(--border);
+}
+
+.search {
+  min-width: 0;
+  width: min(100%, 440px);
   justify-self: center;
-}
-
-.dy-search-input {
-  width: 100%;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  color: var(--text);
-  padding: 10px 14px;
-  outline: none;
-}
-
-.dy-search-input:focus {
-  border-color: rgba(43, 161, 255, 0.52);
-  box-shadow: 0 0 0 3px rgba(43, 161, 255, 0.14);
-}
-
-.dy-top-right {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: 9px;
+  min-height: 40px;
+  padding-left: 13px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-soft);
+  color: var(--muted);
 }
 
-.dy-content {
-  flex: 1;
-  min-height: 0;
-}
+.search:focus-within { border-color: var(--primary); }
+.search > svg, .search button { flex: none; }
+.search input { min-width: 0; padding: 7px 0; border: 0; background: transparent; box-shadow: none; font-size: 14px; }
+.search input::-webkit-search-cancel-button { appearance: none; }
+.search button { display: grid; min-height: 34px; place-items: center; }
+.clear-search { padding: 0 2px; border: 0; background: transparent; color: var(--muted); }
+.submit-search { margin: 2px; padding: 0 12px; border: 0; background: var(--panel-2); font-size: 13px; }
+.submit-search svg { display: none; }
+.top-actions { display: flex; align-items: center; gap: 11px; }
+.publish-link, .login-link { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 0 14px; border-radius: 9px; font-size: 14px; font-weight: 750; white-space: nowrap; }
+.publish-link { background: var(--primary); color: var(--on-accent); }
+.publish-link:hover { background: #c9b8ff; color: var(--on-accent); }
+.login-link { border: 1px solid var(--border); }
+.top-profile { display: flex; align-items: center; }
+.app-content { grid-column: 2; min-width: 0; min-height: 0; overflow: auto; }
+.app-content.full { overflow: hidden; }
+.mobile-nav { display: none; }
 
-.dy-content.padded {
-  overflow: auto;
-}
-
-.dy-content.full {
-  overflow: hidden;
-}
-
-.dy-mobile-nav {
-  display: none;
-}
-
-@media (max-width: 900px) {
-  .dy-shell {
-    grid-template-columns: 1fr;
+@media (max-width: 760px) {
+  .app-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: 54px minmax(0, 1fr) auto; }
+  .sidebar { display: none; }
+  .topbar { grid-column: 1; grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; padding: 0 12px; }
+  .brand.compact { display: inline-flex; padding: 0; gap: 6px; font-size: 18px; }
+  .brand-icon { width: 29px; height: 29px; border-radius: 8px; }
+  .search { min-height: 34px; padding-left: 8px; gap: 5px; }
+  .search input { font-size: 16px; padding-block: 4px; }
+  .search input::placeholder { font-size: 12px; }
+  .search button { min-height: 28px; }
+  .submit-search { padding: 0 3px; }
+  .submit-search span, .publish-link { display: none; }
+  .submit-search svg { display: block; }
+  .login-link { border: 0; min-height: 34px; padding: 0 3px; }
+  .app-content { grid-column: 1; }
+  .mobile-nav {
+    grid-row: 3;
+    display: flex;
+    min-height: 56px;
+    padding-bottom: env(safe-area-inset-bottom);
+    background: var(--bg-soft);
+    border-top: 1px solid var(--border);
   }
-  .dy-aside {
-    display: none;
-  }
-  .dy-topbar {
-    grid-template-columns: 1fr;
-    padding: 0 10px;
-  }
-  .dy-top-left {
-    display: none;
-  }
-  .dy-top-right {
-    display: none;
-  }
-  .dy-mobile-nav {
-    height: 48px;
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: 1fr;
-    border-bottom: 1px solid var(--border);
-    background: rgba(12, 16, 23, 0.74);
-    backdrop-filter: blur(18px);
-  }
-  .dy-mobile-link {
-    display: grid;
-    place-items: center;
-    color: var(--muted);
-    font-size: 13px;
-    text-decoration: none;
-    border-bottom: 2px solid transparent;
-  }
-  .dy-mobile-link.router-link-active {
-    color: var(--text);
-    border-bottom-color: var(--primary);
-  }
-  .dy-search {
-    max-width: none;
-  }
+  .mobile-link { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--muted); font-size: 11px; }
+  .mobile-link.router-link-active { color: var(--primary); }
+  .mobile-publish svg { box-sizing: content-box; padding: 2px 7px; border-radius: 7px; background: var(--primary); color: var(--on-accent); }
 }
 </style>

@@ -46,7 +46,7 @@ async function submitRename() {
     const res = await accountApi.rename(newUsername)
     auth.setToken(res.token)
     rename.open = false
-    toast.success('改名成功（已刷新 token）')
+    toast.success('用户名已更新')
   } catch (e) {
     const msg = e instanceof ApiError ? e.message : String(e)
     toast.error(msg)
@@ -86,83 +86,50 @@ async function onLogout() {
 
 <template>
   <AppShell>
-    <div v-if="!auth.isLoggedIn" class="grid two">
-      <div class="card">
-        <p class="title">设置</p>
-        <p class="subtle">需要先登录后才能进行改名/退出等操作。</p>
-        <div class="row" style="margin-top: 12px; justify-content: flex-end">
-          <button class="primary" type="button" @click="goLogin">去登录</button>
-        </div>
+    <div class="settings">
+      <h1>账号设置</h1>
+      <div v-if="!auth.isLoggedIn" class="card">
+        <p>登录后即可管理账号</p>
+        <button class="primary" type="button" @click="goLogin">去登录</button>
       </div>
-      <div class="card">
-        <p class="title">提示</p>
-        <p class="muted">登录入口在「账号」页。</p>
-      </div>
-    </div>
-
-    <div v-else class="grid two">
-      <div class="card">
-        <div class="row" style="justify-content: space-between; align-items: flex-start">
-          <div class="row" style="gap: 12px; align-items: center">
-            <UserAvatar :username="me.username" :id="me.id" :size="56" />
-            <div>
-              <div class="title" style="margin: 0">@{{ me.username }}</div>
-              <div class="subtle mono">#{{ me.id }}</div>
+      <template v-else>
+        <div class="card">
+          <div class="row settings-row">
+            <div class="row">
+              <UserAvatar :username="me.username" :id="me.id" :size="46" />
+              <div>
+                <div class="subtle">用户名</div>
+                <strong>@{{ me.username }}</strong>
+              </div>
             </div>
+            <button type="button" :disabled="busy" @click="openRename">修改用户名</button>
           </div>
-        </div>
-
-        <div class="card" style="margin-top: 14px">
-          <div class="row" style="justify-content: space-between; align-items: center">
-            <p class="title" style="margin: 0">账号设置</p>
-            <button class="ghost" type="button" :disabled="busy" @click="openRename">改名</button>
-          </div>
-
-          <div v-if="rename.open" class="grid" style="margin-top: 12px">
-            <div>
-              <label>new_username</label>
-              <input v-model.trim="rename.newUsername" @keydown.enter="submitRename" />
-            </div>
-            <div class="row" style="justify-content: flex-end">
+          <form v-if="rename.open" class="rename" @submit.prevent="submitRename">
+            <label for="settings-username">新用户名</label>
+            <input id="settings-username" v-model.trim="rename.newUsername" required />
+            <div class="row">
               <button type="button" :disabled="busy" @click="rename.open = false">取消</button>
-              <button class="primary" type="button" :disabled="busy" @click="submitRename">提交</button>
+              <button class="primary" type="submit" :disabled="busy">保存</button>
             </div>
-          </div>
+          </form>
         </div>
-
-        <div class="card" style="margin-top: 14px">
-          <p class="title">账号安全</p>
+        <div class="card">
+          <h2 class="title">账号安全</h2>
           <div class="row">
-            <button class="ghost" type="button" :disabled="busy" @click="goChangePassword">修改密码</button>
+            <button type="button" :disabled="busy" @click="goChangePassword">修改密码</button>
             <button class="danger" type="button" :disabled="busy" @click="onLogout">退出登录</button>
           </div>
         </div>
-      </div>
-
-      <div class="card">
-        <p class="title">说明</p>
-        <div class="grid" style="margin-top: 10px">
-          <div class="pill ok">改名后会返回新 token，旧 token 立即失效</div>
-          <div class="pill ok">退出登录会清空本地 token</div>
-          <div class="pill">修改密码无需登录，但成功后会让旧 token 失效</div>
-        </div>
-      </div>
+      </template>
     </div>
   </AppShell>
 </template>
 
 <style scoped>
-.ghost {
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(0, 0, 0, 0.18);
-  color: rgba(255, 255, 255, 0.86);
-  border-radius: 12px;
-  padding: 10px 12px;
-  cursor: pointer;
-}
-
-.ghost:hover {
-  background: rgba(255, 255, 255, 0.1);
-}
+.settings { max-width: 690px; margin-inline: auto; }
+.settings h1 { margin: 0 0 18px; font-size: 25px; }
+.settings-row { justify-content: space-between; }
+.rename { margin-top: 16px; }
+.rename .row { justify-content: end; margin-top: 12px; }
 </style>
 

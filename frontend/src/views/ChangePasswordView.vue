@@ -39,33 +39,24 @@ async function submit() {
 
 <template>
   <AppShell>
-    <div class="grid two">
-      <div class="card">
-        <p class="title">修改密码</p>
-        <p class="subtle">不需要登录（对应后端 `/account/changePassword`）。</p>
-        <div class="grid" style="margin-top: 12px">
-          <div>
-            <label>username</label>
-            <input v-model.trim="form.username" autocomplete="username" />
-          </div>
-          <div>
-            <label>old_password</label>
-            <input v-model.trim="form.oldPassword" type="password" autocomplete="current-password" />
-          </div>
-          <div>
-            <label>new_password</label>
-            <input v-model.trim="form.newPassword" type="password" autocomplete="new-password" />
-          </div>
-          <div class="row" style="justify-content: flex-end">
-            <button class="primary" type="button" :disabled="busy" @click="submit">提交</button>
-          </div>
+    <div class="card account-form">
+      <h1>修改密码</h1>
+      <form @submit.prevent="submit">
+        <div>
+          <label for="password-username">用户名</label>
+          <input id="password-username" v-model.trim="form.username" autocomplete="username" required />
         </div>
-      </div>
-
-      <div class="card">
-        <p class="title">提示</p>
-        <p class="muted">改密成功后后端会让旧 token 失效；请在「账号」页重新登录。</p>
-      </div>
+        <div>
+          <label for="old-password">当前密码</label>
+          <input id="old-password" v-model.trim="form.oldPassword" type="password" autocomplete="current-password" required />
+        </div>
+        <div>
+          <label for="new-password">新密码</label>
+          <input id="new-password" v-model.trim="form.newPassword" type="password" autocomplete="new-password" required />
+        </div>
+        <button class="primary" type="submit" :disabled="busy">{{ busy ? '保存中…' : '保存新密码' }}</button>
+      </form>
+      <div class="form-links"><RouterLink to="/account">返回账号</RouterLink></div>
     </div>
   </AppShell>
 </template>

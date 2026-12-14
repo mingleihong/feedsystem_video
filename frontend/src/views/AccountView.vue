@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import AppShell from '../components/AppShell.vue'
 import UserAvatar from '../components/UserAvatar.vue'
@@ -14,6 +14,7 @@ import { useSocialStore } from '../stores/social'
 import { useToastStore } from '../stores/toast'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 const social = useSocialStore()
 const toast = useToastStore()
@@ -127,6 +128,14 @@ async function onLogin() {
     const res = await accountApi.login(username, password)
     auth.setTokens(res.token, res.refresh_token ?? '')
     toast.success('登录成功')
+    const redirect = route.query.redirect
+    if (typeof redirect === 'string' && /^\/(?![\/\\])/.test(redirect)) {
+      const target = router.resolve(redirect)
+      if (target.matched.length && target.name !== 'account') {
+        await router.replace(target.fullPath)
+        return
+      }
+    }
     await social.refreshMine()
     await loadMyVideos()
   } catch (e) {
@@ -215,25 +224,22 @@ watch(
 
 <template>
   <AppShell>
-    <div v-if="!auth.isLoggedIn" class="login-wrap">
-      <div class="card login-card">
-        <p class="title">登录</p>
-        <div class="grid" style="margin-top: 10px">
-          <div>
-            <label>username</label>
-            <input v-model.trim="loginForm.username" autocomplete="username" />
-          </div>
-          <div>
-            <label>password</label>
-            <input v-model.trim="loginForm.password" type="password" autocomplete="current-password" @keydown.enter="onLogin" />
-          </div>
-          <button class="primary" type="button" :disabled="busy" @click="onLogin">登录</button>
+    <div v-if="!auth.isLoggedIn" class="card account-form">
+      <h1>登录</h1>
+      <form @submit.prevent="onLogin">
+        <div>
+          <label for="login-username">用户名</label>
+          <input id="login-username" v-model.trim="loginForm.username" autocomplete="username" required />
         </div>
-
-        <div class="row" style="justify-content: space-between; margin-top: 14px">
-          <button class="ghost" type="button" :disabled="busy" @click="goRegister">注册账号</button>
-          <button class="ghost" type="button" :disabled="busy" @click="goChangePassword">修改密码</button>
+        <div>
+          <label for="login-password">密码</label>
+          <input id="login-password" v-model.trim="loginForm.password" type="password" autocomplete="current-password" required />
         </div>
+        <button class="primary" type="submit" :disabled="busy">{{ busy ? '登录中…' : '登录' }}</button>
+      </form>
+      <div class="form-links">
+        <button class="ghost" type="button" :disabled="busy" @click="goRegister">注册账号</button>
+        <button class="ghost" type="button" :disabled="busy" @click="goChangePassword">修改密码</button>
       </div>
     </div>
 
@@ -243,8 +249,7 @@ watch(
           <div class="row" style="gap: 12px; align-items: center">
             <UserAvatar :username="me.username" :id="me.id" :size="64" />
             <div>
-              <div class="title" style="margin: 0">@{{ me.username }}</div>
-              <div class="subtle mono">#{{ me.id }}</div>
+              <h1 class="title" style="margin: 0">@{{ me.username }}</h1>
             </div>
           </div>
 
@@ -277,7 +282,6 @@ watch(
       <div class="card" style="margin-top: 14px">
         <div class="row" style="justify-content: space-between">
           <p class="title" style="margin: 0">{{ videoTab === 'works' ? '作品' : '点赞视频' }}</p>
-          <div class="subtle">点击封面进入播放页</div>
         </div>
 
         <template v-if="videoTab === 'works'">
@@ -328,7 +332,6 @@ watch(
             <UserAvatar :username="u.username" :id="u.id" :size="40" />
             <div class="user-meta">
               <div class="user-name">@{{ u.username }}</div>
-              <div class="user-id mono">#{{ u.id }}</div>
             </div>
           </button>
         </div>
@@ -338,17 +341,6 @@ watch(
 </template>
 
 <style scoped>
-.login-wrap {
-  display: grid;
-  justify-items: center;
-  align-content: start;
-  padding: clamp(56px, 14vh, 160px) 16px 40px;
-}
-
-.login-card {
-  width: min(420px, 100%);
-}
-
 .ghost {
   border: 1px solid var(--border);
   background: rgba(255, 255, 255, 0.055);
@@ -379,8 +371,8 @@ watch(
 }
 
 .metric.active {
-  background: rgba(43, 161, 255, 0.14);
-  border-color: rgba(43, 161, 255, 0.55);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 
 .metric.static {
@@ -557,12 +549,4 @@ watch(
   font-weight: 800;
 }
 
-.user-id {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
-}
 </style>

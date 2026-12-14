@@ -248,23 +248,23 @@ async function onPublish() {
     <div class="publish-wrap">
       <div class="card publish-card">
         <div class="row" style="justify-content: space-between; align-items: baseline">
-          <p class="title" style="margin: 0">发布视频</p>
-          <div v-if="busy" class="pill">进行中：{{ stage || '…' }}</div>
+          <h1 class="publish-heading">发布视频</h1>
+          <div v-if="busy" class="pill" role="status">{{ stage || '正在处理…' }}</div>
         </div>
         <p class="subtle" style="margin-top: 10px">上传中断后，重新选择同一个视频即可继续上传。</p>
 
         <div class="grid form-grid" style="margin-top: 16px">
           <div>
-            <label>title</label>
-            <input v-model.trim="publishForm.title" class="big-input" :disabled="busy" />
+            <label for="publish-title">视频标题</label>
+            <input id="publish-title" v-model.trim="publishForm.title" class="big-input" :disabled="busy" />
           </div>
           <div>
-            <label>description</label>
-            <textarea v-model.trim="publishForm.description" class="big-input" :disabled="busy" />
+            <label for="publish-description">视频简介</label>
+            <textarea id="publish-description" v-model.trim="publishForm.description" class="big-input" :disabled="busy" />
           </div>
           <div class="grid two">
             <div>
-              <label>video (.mp4)</label>
+              <label>视频（MP4，最大 200 MB）</label>
               <input ref="videoInput" class="file-native" type="file" accept="video/mp4" :disabled="busy" @change="pickVideo" />
               <div class="file-box">
                 <button type="button" :disabled="busy" @click="openVideoPicker">选择视频</button>
@@ -273,12 +273,9 @@ async function onPublish() {
                 </div>
                 <button v-if="publishForm.video" type="button" :disabled="busy" @click="clearVideo">清除</button>
               </div>
-              <div v-if="publishForm.video" class="subtle" style="margin-top: 6px">
-                已选择：{{ publishForm.video.name }}（{{ Math.ceil(publishForm.video.size / 1024 / 1024) }} MB）
-              </div>
             </div>
             <div>
-              <label>cover (jpg/png/webp)</label>
+              <label>封面（JPG、PNG 或 WebP）</label>
               <input
                 ref="coverInput"
                 class="file-native"
@@ -294,7 +291,6 @@ async function onPublish() {
                 </div>
                 <button v-if="publishForm.cover" type="button" :disabled="busy" @click="clearCover">清除</button>
               </div>
-              <div v-if="publishForm.cover" class="subtle" style="margin-top: 6px">已选择：{{ publishForm.cover.name }}</div>
             </div>
           </div>
 
@@ -317,7 +313,7 @@ async function onPublish() {
             </div>
             <div v-if="preview.coverUrl" class="preview-card">
               <div class="subtle">封面预览</div>
-              <img class="cover" :src="preview.coverUrl" alt="cover preview" />
+              <img class="cover" :src="preview.coverUrl" alt="封面预览" />
             </div>
           </div>
 
@@ -331,12 +327,9 @@ async function onPublish() {
           <div class="row" style="justify-content: space-between">
             <div>
               <div class="title" style="margin: 0">{{ published.title }}</div>
-              <div class="subtle mono">#{{ published.id }}</div>
             </div>
             <div class="row">
               <RouterLink class="pill" :to="`/video/${published.id}`">去播放</RouterLink>
-              <a class="pill mono" :href="published.play_url" target="_blank" rel="noreferrer">play_url</a>
-              <a class="pill mono" :href="published.cover_url" target="_blank" rel="noreferrer">cover_url</a>
             </div>
           </div>
         </div>
@@ -354,6 +347,11 @@ async function onPublish() {
 .publish-card {
   width: min(980px, 100%);
   padding: 22px;
+}
+
+.publish-heading {
+  margin: 0;
+  font-size: 25px;
 }
 
 .form-grid {
@@ -468,7 +466,7 @@ async function onPublish() {
 
 .progress-fill {
   height: 100%;
-  background: #4a9eff;
+  background: var(--primary);
   border-radius: 4px;
   transition: width 0.2s ease;
 }

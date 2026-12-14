@@ -172,8 +172,7 @@ onMounted(loadProfile)
         <div class="row" style="gap: 12px; align-items: center">
           <UserAvatar :username="state.user?.username ?? 'User'" :id="state.user?.id ?? userId" :size="64" />
           <div>
-            <div class="title" style="margin: 0">@{{ state.user?.username ?? '-' }}</div>
-            <div class="subtle mono">#{{ state.user?.id ?? userId }}</div>
+            <h1 class="title" style="margin: 0">{{ state.user ? '@' + state.user.username : '个人主页' }}</h1>
           </div>
         </div>
 
@@ -212,7 +211,6 @@ onMounted(loadProfile)
     <div class="card" style="margin-top: 14px">
       <div class="row" style="justify-content: space-between">
         <p class="title" style="margin: 0">作品</p>
-        <div class="subtle">点击封面进入播放页</div>
       </div>
 
       <div v-if="state.videos.length === 0" class="hint" style="margin-top: 12px">暂无作品</div>
@@ -243,7 +241,6 @@ onMounted(loadProfile)
             <UserAvatar :username="u.username" :id="u.id" :size="40" />
             <div class="user-meta">
               <div class="user-name">@{{ u.username }}</div>
-              <div class="user-id mono">#{{ u.id }}</div>
             </div>
           </button>
         </div>
@@ -456,13 +453,5 @@ onMounted(loadProfile)
   font-weight: 800;
 }
 
-.user-id {
-  font-size: 12px;
-  color: var(--muted);
-}
-
-.mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
-}
 </style>
 

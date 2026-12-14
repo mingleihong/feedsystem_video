@@ -141,7 +141,6 @@ onMounted(loadChat)
         <div class="contact-head">
           <div>
             <p class="title">私信</p>
-            <p class="subtle">选择关注或粉丝里的用户开始聊天。</p>
           </div>
           <button class="ghost small" type="button" :disabled="contactLoading" @click="social.refreshMine">刷新</button>
         </div>
@@ -158,7 +157,6 @@ onMounted(loadChat)
             <UserAvatar :username="user.username" :id="user.id" :size="42" />
             <span class="contact-meta">
               <span class="contact-name">@{{ user.username }}</span>
-              <span class="contact-id mono">#{{ user.id }}</span>
             </span>
             <span class="contact-action">聊天</span>
           </button>
@@ -172,7 +170,6 @@ onMounted(loadChat)
             <UserAvatar :username="state.peer?.username ?? 'User'" :id="state.peer?.id ?? peerId" :size="44" />
             <span class="peer-meta">
               <span class="peer-name">@{{ state.peer?.username ?? '加载中' }}</span>
-              <span class="peer-id mono">#{{ state.peer?.id ?? peerId }}</span>
             </span>
           </button>
           <button class="ghost small" type="button" :disabled="state.loading" @click="loadChat">刷新</button>
@@ -312,7 +309,6 @@ onMounted(loadChat)
   white-space: nowrap;
 }
 
-.contact-id,
 .contact-action {
   color: var(--muted);
   font-size: 12px;
@@ -361,11 +357,6 @@ onMounted(loadChat)
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.peer-id {
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .message-list {
@@ -431,8 +422,8 @@ onMounted(loadChat)
 }
 
 .mine .bubble {
-  border-color: rgba(43, 161, 255, 0.42);
-  background: rgba(43, 161, 255, 0.22);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 
 .bubble-time {

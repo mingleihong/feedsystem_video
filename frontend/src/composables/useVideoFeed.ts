@@ -1,4 +1,4 @@
-import { computed, reactive, ref } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ApiError } from '../api/client'
 import * as feedApi from '../api/feed'
 import type { FeedVideoItem } from '../api/types'
@@ -6,107 +6,96 @@ import { useAuthStore } from '../stores/auth'
 
 export type TabKey = 'recommend' | 'hot' | 'following'
 
+const PAGE_SIZE = 10
+const PREFETCH_DISTANCE = 4
+
+type Cursor = { time?: number; likes?: number; id?: number }
+type Page = { items: FeedVideoItem[]; next: Cursor; hasMore: boolean }
+
+const timePage = (response: Awaited<ReturnType<typeof feedApi.listLatest>>): Page => ({
+  items: response.video_list,
+  next: { time: response.next_time },
+  hasMore: response.has_more && response.next_time > 0,
+})
+
+const fetchPage: Record<TabKey, (cursor: Cursor) => Promise<Page>> = {
+  recommend: async ({ time }) => timePage(await feedApi.listLatest({ limit: PAGE_SIZE, latest_time: time ?? 0 })),
+  following: async ({ time }) => timePage(await feedApi.listByFollowing({ limit: PAGE_SIZE, latest_time: time ?? 0 })),
+  hot: async ({ likes, id }) => {
+    const response = await feedApi.listLikesCount({ limit: PAGE_SIZE, likes_count_before: likes, id_before: id })
+    return {
+      items: response.video_list,
+      next: { likes: response.next_likes_count_before, id: response.next_id_before },
+      hasMore: response.has_more && response.next_id_before !== undefined,
+    }
+  },
+}
+
+function newState() {
+  return {
+    items: [] as FeedVideoItem[],
+    cursor: {} as Cursor,
+    loading: false,
+    loaded: false,
+    hasMore: false,
+    error: '',
+  }
+}
+
 export function useVideoFeed() {
   const auth = useAuthStore()
   const tab = ref<TabKey>('recommend')
+  const feeds = reactive({ recommend: newState(), following: newState(), hot: newState() })
+  const currentState = computed(() => feeds[tab.value])
 
-  const recommend = reactive({
-    items: [] as FeedVideoItem[],
-    loading: false, error: '',
-    hasMore: false, nextTime: 0,
-  })
+  async function loadPage() {
+    const key = tab.value
+    const state = feeds[key]
+    if (state.loading || (state.loaded && !state.hasMore)) return
+    if (key === 'following' && !auth.isLoggedIn) return
 
-  const hot = reactive({
-    items: [] as FeedVideoItem[],
-    loading: false, error: '',
-    hasMore: false,
-    nextLikesCountBefore: undefined as number | undefined,
-    nextIdBefore: undefined as number | undefined,
-  })
-
-  const following = reactive({
-    items: [] as FeedVideoItem[],
-    loading: false, error: '',
-    hasMore: false, nextTime: 0,
-  })
-
-  const currentState = computed(() => {
-    if (tab.value === 'hot') return hot
-    if (tab.value === 'following') return following
-    return recommend
-  })
-
-  async function loadRecommend(reset: boolean) {
-    if (recommend.loading) return
-    recommend.loading = true
-    recommend.error = ''
+    state.loading = true
+    state.error = ''
     try {
-      const res = await feedApi.listLatest({ limit: 10, latest_time: reset ? 0 : recommend.nextTime })
-      recommend.hasMore = res.has_more
-      recommend.nextTime = res.next_time
-      recommend.items = reset ? res.video_list : recommend.items.concat(res.video_list)
-    } catch (e) {
-      recommend.error = e instanceof ApiError ? e.message : String(e)
+      const cursor = state.cursor
+      const page = await fetchPage[key](cursor)
+      if (state !== feeds[key]) return
+
+      const seen = new Set(state.items.map((item) => item.id))
+      for (const item of page.items) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        state.items.push(item)
+      }
+
+      state.loaded = true
+      state.cursor = page.next
+      state.hasMore = page.hasMore &&
+        (page.next.time !== cursor.time || page.next.likes !== cursor.likes || page.next.id !== cursor.id)
+    } catch (error) {
+      state.error = error instanceof ApiError ? error.message : '加载失败，请重试'
     } finally {
-      recommend.loading = false
+      state.loading = false
     }
   }
 
-  async function loadHot(reset: boolean) {
-    if (hot.loading) return
-    hot.loading = true
-    hot.error = ''
-    try {
-      const res = await feedApi.listLikesCount({
-        limit: 10,
-        likes_count_before: reset ? undefined : hot.nextLikesCountBefore,
-        id_before: reset ? undefined : hot.nextIdBefore,
-      })
-      hot.hasMore = res.has_more
-      hot.nextLikesCountBefore = res.next_likes_count_before
-      hot.nextIdBefore = res.next_id_before
-      hot.items = reset ? res.video_list : hot.items.concat(res.video_list)
-    } catch (e) {
-      hot.error = e instanceof ApiError ? e.message : String(e)
-    } finally {
-      hot.loading = false
+  function ensureTabLoaded() {
+    if (currentState.value.loaded && !currentState.value.items.length && !currentState.value.hasMore) {
+      feeds[tab.value] = newState()
     }
+    if (!currentState.value.loaded) void loadPage()
   }
 
-  async function loadFollowing(reset: boolean) {
-    if (!auth.isLoggedIn) {
-      following.error = '登录后才能查看关注流'
-      return
-    }
-    if (following.loading) return
-    following.loading = true
-    following.error = ''
-    try {
-      const res = await feedApi.listByFollowing({ limit: 10, latest_time: reset ? 0 : following.nextTime })
-      following.hasMore = res.has_more
-      following.nextTime = res.next_time
-      following.items = reset ? res.video_list : following.items.concat(res.video_list)
-    } catch (e) {
-      following.error = e instanceof ApiError ? e.message : String(e)
-    } finally {
-      following.loading = false
-    }
+  const viewerId = computed(() => auth.isLoggedIn ? auth.claims?.account_id : undefined)
+  watch(viewerId, () => {
+    feeds.following = newState()
+    if (tab.value === 'following') ensureTabLoaded()
+  })
+
+  function loadMoreIfNeeded(activeIndex: number) {
+    const { items, error } = currentState.value
+    if (!error && items.length && items.length - activeIndex <= PREFETCH_DISTANCE) void loadPage()
   }
 
-  async function ensureTabLoaded() {
-    if (tab.value === 'recommend' && recommend.items.length === 0) await loadRecommend(true)
-    if (tab.value === 'hot' && hot.items.length === 0) await loadHot(true)
-    if (tab.value === 'following' && following.items.length === 0) await loadFollowing(true)
-  }
-
-  async function loadMoreIfNeeded(activeIndex: number) {
-    const items = currentState.value.items
-    if (items.length === 0) return
-    if (activeIndex < items.length - 3) return
-    if (tab.value === 'recommend' && recommend.hasMore) await loadRecommend(false)
-    if (tab.value === 'hot' && hot.hasMore) await loadHot(false)
-    if (tab.value === 'following' && following.hasMore) await loadFollowing(false)
-  }
-
-  return { tab, recommend, hot, following, currentState, loadRecommend, loadHot, loadFollowing, ensureTabLoaded, loadMoreIfNeeded }
+  return { tab, currentState, ensureTabLoaded, loadPage, loadMoreIfNeeded }
 }
