@@ -13,12 +13,13 @@ type PopularityMQ struct {
 }
 
 const (
-	popularityExchange   = "video.popularity.events"
-	popularityQueue      = "video.popularity.events"
-	popularityBindingKey = "video.popularity.*"
+	popularityExchange = "video.popularity.events"
+	PopularityQueue    = "video.popularity.events"
 
 	popularityUpdateRK = "video.popularity.update"
 )
+
+var popularityBinding = topicBinding{popularityExchange, PopularityQueue, "video.popularity.*"}
 
 type PopularityEvent struct {
 	EventID    string    `json:"event_id"`
@@ -35,7 +36,7 @@ func NewPopularityMQ(base *RabbitMQ) (*PopularityMQ, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := DeclareTopic(ch, popularityExchange, popularityQueue, popularityBindingKey); err != nil {
+	if err := popularityBinding.declare(ch); err != nil {
 		ch.Close()
 		return nil, err
 	}

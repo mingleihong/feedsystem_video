@@ -94,23 +94,64 @@ func DeclareTopic(ch *amqp.Channel, exchange string, queue string, bindingKey st
 	)
 }
 
-func PublishJSON(ctx context.Context, ch *amqp.Channel, exchange string, routingKey string, payload any) error {
+type PublishOptions struct {
+	RequireConfirm bool
+	Timestamp      time.Time
+}
+
+// PublishJSON publishes a persistent JSON message. RequireConfirm waits for the
+// broker's acknowledgment on a channel already in confirm mode.
+func PublishJSON(ctx context.Context, ch *amqp.Channel, exchange, routingKey string, payload any, opts ...PublishOptions) error {
 	if ch == nil {
 		return errors.New("channel is not initialized")
 	}
 	if exchange == "" || routingKey == "" {
 		return errors.New("exchange and routingKey are required")
 	}
+	var options PublishOptions
+	switch len(opts) {
+	case 0:
+	case 1:
+		options = opts[0]
+	default:
+		return errors.New("expected at most one PublishOptions value")
+	}
+	if options.RequireConfirm {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	b, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
-	return ch.PublishWithContext(ctx, exchange, routingKey, false, false, amqp.Publishing{
+	if options.Timestamp.IsZero() {
+		options.Timestamp = time.Now()
+	}
+	message := amqp.Publishing{
 		ContentType:  "application/json",
 		DeliveryMode: amqp.Persistent,
-		Timestamp:    time.Now(),
+		Timestamp:    options.Timestamp,
 		Body:         b,
-	})
+	}
+	if !options.RequireConfirm {
+		return ch.PublishWithContext(ctx, exchange, routingKey, false, false, message)
+	}
+	confirmation, err := ch.PublishWithDeferredConfirmWithContext(ctx, exchange, routingKey, false, false, message)
+	if err != nil {
+		return err
+	}
+	if confirmation == nil {
+		return errors.New("rabbitmq publisher confirms are not enabled")
+	}
+	confirmed, err := confirmation.WaitContext(ctx)
+	if err != nil {
+		return err
+	}
+	if !confirmed {
+		return errors.New("rabbitmq did not confirm the message")
+	}
+	return nil
 }
 
 func newEventID(n int) (string, error) {

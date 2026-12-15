@@ -59,21 +59,22 @@ func main() {
 	}
 	defer db.CloseDB(sqlDB)
 
-	// 连接 Redis (可选，用于缓存)
+	// 连接 Redis（可选）
 	redisClient, err := rediscache.NewFromEnv(&cfg.Redis)
-	var cache *rediscache.Client
 	if err != nil {
-		log.Printf("Redis config error (cache disabled): %v", err)
+		log.Printf("Redis config error (disabled): %v", err)
+		redisClient = nil
 	} else {
-		defer redisClient.Close()
 		pingCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 		err := redisClient.Ping(pingCtx)
 		cancel()
 		if err != nil {
-			log.Printf("Redis not available (cache disabled): %v", err)
+			log.Printf("Redis not available (disabled): %v", err)
+			_ = redisClient.Close()
+			redisClient = nil
 		} else {
-			cache = redisClient
-			log.Printf("Redis connected (cache enabled)")
+			defer redisClient.Close()
+			log.Printf("Redis connected")
 		}
 	}
 
@@ -108,7 +109,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:        ":" + strconv.Itoa(cfg.Server.Port),
-		Handler:     apphttp.SetRouter(sqlDB, cache, rmq, r2, notifications),
+		Handler:     apphttp.SetRouter(sqlDB, redisClient, rmq, r2, notifications),
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	serverErr := make(chan error, 1)

@@ -13,13 +13,14 @@ type LikeMQ struct {
 }
 
 const (
-	likeExchange   = "like.events"
-	likeQueue      = "like.events"
-	likeBindingKey = "like.*"
+	likeExchange = "like.events"
+	LikeQueue    = "like.events"
 
 	likeLikeRK   = "like.like"
 	likeUnlikeRK = "like.unlike"
 )
+
+var likeBinding = topicBinding{likeExchange, LikeQueue, "like.*"}
 
 type LikeEvent struct {
 	EventID    string    `json:"event_id"`
@@ -37,7 +38,7 @@ func NewLikeMQ(base *RabbitMQ) (*LikeMQ, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := DeclareTopic(ch, likeExchange, likeQueue, likeBindingKey); err != nil {
+	if err := likeBinding.declare(ch); err != nil {
 		ch.Close()
 		return nil, err
 	}

@@ -2,7 +2,6 @@ package rabbitmq
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -14,11 +13,12 @@ type TimelineMQ struct {
 }
 
 const (
-	timelineExchange   = "video.timeline.events"
-	TimelineQueue      = "video.timeline.update.queue"
-	timelineBindingKey = "video.timeline.*"
-	timelinePublishRK  = "video.timeline.publish"
+	timelineExchange  = "video.timeline.events"
+	TimelineQueue     = "video.timeline.update.queue"
+	timelinePublishRK = "video.timeline.publish"
 )
+
+var timelineBinding = topicBinding{timelineExchange, TimelineQueue, "video.timeline.*"}
 
 type TimelineEvent struct {
 	EventID    string    `json:"event_id"`
@@ -28,7 +28,7 @@ type TimelineEvent struct {
 }
 
 func DeclareTimelineQueue(ch *amqp.Channel) error {
-	return DeclareTopic(ch, timelineExchange, TimelineQueue, timelineBindingKey)
+	return timelineBinding.declare(ch)
 }
 
 func NewTimelineMQ(ch *amqp.Channel) (*TimelineMQ, error) {
@@ -55,28 +55,8 @@ func (t *TimelineMQ) PublishVideo(ctx context.Context, videoID uint, createTime 
 		CreateTime: createTime.UnixMilli(),
 		OccurredAt: time.Now(),
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	payload, err := json.Marshal(timeline)
-	if err != nil {
-		return err
-	}
-	confirmation, err := t.ch.PublishWithDeferredConfirmWithContext(ctx, timelineExchange, timelinePublishRK, false, false, amqp.Publishing{
-		ContentType:  "application/json",
-		DeliveryMode: amqp.Persistent,
-		Timestamp:    timeline.OccurredAt,
-		Body:         payload,
+	return PublishJSON(ctx, t.ch, timelineExchange, timelinePublishRK, timeline, PublishOptions{
+		RequireConfirm: true,
+		Timestamp:      timeline.OccurredAt,
 	})
-	if err != nil {
-		return err
-	}
-	confirmed, err := confirmation.WaitContext(ctx)
-	if err != nil {
-		return err
-	}
-	if !confirmed {
-		return errors.New("rabbitmq did not confirm the timeline event")
-	}
-	return nil
 }

@@ -13,13 +13,14 @@ type CommentMQ struct {
 }
 
 const (
-	commentExchange   = "comment.events"
-	commentQueue      = "comment.events"
-	commentBindingKey = "comment.*"
+	commentExchange = "comment.events"
+	CommentQueue    = "comment.events"
 
 	commentPublishRK = "comment.publish"
 	commentDeleteRK  = "comment.delete"
 )
+
+var commentBinding = topicBinding{commentExchange, CommentQueue, "comment.*"}
 
 type CommentEvent struct {
 	EventID    string    `json:"event_id"`
@@ -40,7 +41,7 @@ func NewCommentMQ(base *RabbitMQ) (*CommentMQ, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := DeclareTopic(ch, commentExchange, commentQueue, commentBindingKey); err != nil {
+	if err := commentBinding.declare(ch); err != nil {
 		ch.Close()
 		return nil, err
 	}

@@ -13,13 +13,14 @@ type SocialMQ struct {
 }
 
 const (
-	socialExchange   = "social.events"
-	socialQueue      = "social.events"
-	socialBindingKey = "social.*"
+	socialExchange = "social.events"
+	SocialQueue    = "social.events"
 
 	socialFollowRK   = "social.follow"
 	socialUnfollowRK = "social.unfollow"
 )
+
+var socialBinding = topicBinding{socialExchange, SocialQueue, "social.*"}
 
 type SocialEvent struct {
 	EventID    string    `json:"event_id"`
@@ -37,7 +38,7 @@ func NewSocialMQ(base *RabbitMQ) (*SocialMQ, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := DeclareTopic(ch, socialExchange, socialQueue, socialBindingKey); err != nil {
+	if err := socialBinding.declare(ch); err != nil {
 		ch.Close()
 		return nil, err
 	}
