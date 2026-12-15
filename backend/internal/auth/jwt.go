@@ -1,4 +1,3 @@
-// internal/auth/jwt.go
 package auth
 
 import (
@@ -7,31 +6,27 @@ import (
 	"errors"
 	"log"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 )
 
-var cachedSecret []byte
+const RefreshTokenLength = 64
 
-func jwtSecret() []byte {
-	if cachedSecret != nil {
-		return cachedSecret
-	}
+var (
+	ErrInvalidAccessToken = errors.New("invalid or expired token")
+	ErrAccessTokenRevoked = errors.New("token has been revoked")
+)
+
+var jwtSecret = sync.OnceValue(func() []byte {
 	secret := os.Getenv("JWT_SECRET")
 	if secret == "" {
-		b := make([]byte, 32)
-		if _, err := rand.Read(b); err != nil {
-			log.Printf("FATAL: cannot generate JWT secret: %v", err)
-			cachedSecret = []byte("fallback-unsafe-key-change-me")
-			return cachedSecret
-		}
-		secret = hex.EncodeToString(b)
+		secret = randomToken(32)
 		log.Printf("WARNING: JWT_SECRET not set, generated random key. All tokens invalid on restart.")
 	}
-	cachedSecret = []byte(secret)
-	return cachedSecret
-}
+	return []byte(secret)
+})
 
 type Claims struct {
 	AccountID uint   `json:"account_id"`
@@ -46,6 +41,7 @@ func GenerateToken(accountID uint, username string) (string, error) {
 		AccountID: accountID,
 		Username:  username,
 		RegisteredClaims: jwt.RegisteredClaims{
+			ID:        randomToken(16),
 			ExpiresAt: jwt.NewNumericDate(now.Add(15 * time.Minute)),
 			IssuedAt:  jwt.NewNumericDate(now),
 			NotBefore: jwt.NewNumericDate(now),
@@ -57,31 +53,32 @@ func GenerateToken(accountID uint, username string) (string, error) {
 	return token.SignedString(jwtSecret())
 }
 
-func GenerateRefreshToken(accountID uint) (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(b), nil
+func GenerateRefreshToken() string {
+	return randomToken(RefreshTokenLength / 2)
+}
+
+func randomToken(size int) string {
+	b := make([]byte, size)
+	rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 func ParseToken(tokenString string) (*Claims, error) {
 	token, err := jwt.ParseWithClaims(
 		tokenString,
 		&Claims{},
-		func(token *jwt.Token) (interface{}, error) {
-			if token.Method == nil || token.Method.Alg() != jwt.SigningMethodHS256.Alg() {
-				return nil, errors.New("unexpected signing method")
-			}
+		func(_ *jwt.Token) (interface{}, error) {
 			return jwtSecret(), nil
 		},
+		jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}),
+		jwt.WithExpirationRequired(),
 	)
 	if err != nil {
 		return nil, err
 	}
 
 	claims, ok := token.Claims.(*Claims)
-	if !ok || !token.Valid {
+	if !ok || !token.Valid || claims.AccountID == 0 {
 		return nil, jwt.ErrTokenInvalidClaims
 	}
 

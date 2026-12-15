@@ -3,18 +3,18 @@ package account
 import (
 	"context"
 	"errors"
-	"feedsystem_video_go/internal/auth"
-	"log"
-	"strconv"
 	"strings"
 	"time"
 
+	"feedsystem_video_go/internal/auth"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 
 	"github.com/go-sql-driver/mysql"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
+
+const refreshTokenTTL = 7 * 24 * time.Hour
 
 type AccountService struct {
 	accountRepository *AccountRepository
@@ -24,6 +24,7 @@ type AccountService struct {
 var (
 	ErrUsernameTaken       = errors.New("username already exists")
 	ErrNewUsernameRequired = errors.New("new_username is required")
+	ErrInvalidRefreshToken = errors.New("invalid refresh token")
 )
 
 func NewAccountService(accountRepository *AccountRepository, cache *rediscache.Client) *AccountService {
@@ -42,7 +43,7 @@ func (as *AccountService) CreateAccount(ctx context.Context, account *Account) e
 	return nil
 }
 
-func (as *AccountService) Rename(ctx context.Context, accountID uint, newUsername string) (string, error) {
+func (as *AccountService) Rename(ctx context.Context, accountID uint, currentToken, newUsername string) (string, error) {
 	if newUsername == "" {
 		return "", ErrNewUsernameRequired
 	}
@@ -52,24 +53,17 @@ func (as *AccountService) Rename(ctx context.Context, accountID uint, newUsernam
 		return "", err
 	}
 
-	if err := as.accountRepository.RenameWithToken(ctx, accountID, newUsername, token); err != nil {
+	if err := as.accountRepository.RenameWithToken(ctx, accountID, currentToken, newUsername, token); err != nil {
 		var mysqlErr *mysql.MySQLError
 		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
 			return "", ErrUsernameTaken
 		}
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", err
+			return "", auth.ErrAccessTokenRevoked
 		}
 		return "", err
 	}
-	if as.cache != nil {
-		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		defer cancel()
-
-		if err := as.cache.SetBytes(cacheCtx, as.cache.Key("account:%d", accountID), []byte(token), 24*time.Hour); err != nil {
-			log.Printf("failed to set cache: %v", err)
-		}
-	}
+	as.invalidateAccessToken(ctx, accountID)
 	return token, nil
 }
 
@@ -85,12 +79,10 @@ func (as *AccountService) ChangePassword(ctx context.Context, username, oldPassw
 	if err != nil {
 		return err
 	}
-	if err := as.accountRepository.ChangePassword(ctx, account.ID, string(passwordHash)); err != nil {
+	if err := as.accountRepository.ChangePassword(ctx, account.ID, account.Password, string(passwordHash)); err != nil {
 		return err
 	}
-	if err := as.Logout(ctx, account.ID); err != nil {
-		return err
-	}
+	as.invalidateAccessToken(ctx, account.ID)
 	return nil
 }
 
@@ -110,75 +102,44 @@ func (as *AccountService) FindByUsername(ctx context.Context, username string) (
 	}
 }
 
-func (as *AccountService) Login(ctx context.Context, username, password string) (string, string, error) {
+func (as *AccountService) Login(ctx context.Context, username, password string) (LoginResponse, error) {
 	account, err := as.FindByUsername(ctx, username)
 	if err != nil {
-		return "", "", err
+		return LoginResponse{}, err
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(account.Password), []byte(password)); err != nil {
-		return "", "", err
+		return LoginResponse{}, err
 	}
 	accessToken, err := auth.GenerateToken(account.ID, account.Username)
 	if err != nil {
-		return "", "", err
+		return LoginResponse{}, err
 	}
-	refreshToken, err := auth.GenerateRefreshToken(account.ID)
-	if err != nil {
-		return "", "", err
+	refreshExpiresAt := time.Now().Add(refreshTokenTTL)
+	account.AccessToken = accessToken
+	account.RefreshToken = auth.GenerateRefreshToken()
+	account.RefreshExpiresAt = &refreshExpiresAt
+	if err := as.accountRepository.Login(ctx, account); err != nil {
+		return LoginResponse{}, err
 	}
-	if err := as.accountRepository.Login(ctx, account.ID, accessToken, refreshToken); err != nil {
-		return "", "", err
-	}
-	if as.cache != nil {
-		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		defer cancel()
-
-		if err := as.cache.SetBytes(cacheCtx, as.cache.Key("account:%d", account.ID), []byte(accessToken), 24*time.Hour); err != nil {
-			log.Printf("failed to set cache: %v", err)
-		}
-		if err := as.cache.SetBytes(cacheCtx, as.cache.Key("account:%d:refresh", account.ID), []byte(refreshToken), 7*24*time.Hour); err != nil {
-			log.Printf("failed to set refresh cache: %v", err)
-		}
-		if err := as.cache.SetBytes(cacheCtx, as.cache.Key("refresh:%s", refreshToken), []byte(strconv.FormatUint(uint64(account.ID), 10)), 7*24*time.Hour); err != nil {
-			log.Printf("failed to set refresh lookup: %v", err)
-		}
-	}
-	return accessToken, refreshToken, nil
+	as.invalidateAccessToken(ctx, account.ID)
+	return LoginResponse{
+		Token: accessToken, RefreshToken: account.RefreshToken, AccountID: account.ID, Username: account.Username,
+	}, nil
 }
 
-func (as *AccountService) Logout(ctx context.Context, accountID uint) error {
-	account, err := as.FindByID(ctx, accountID)
-	if err != nil {
+func (as *AccountService) Logout(ctx context.Context, accountID uint, accessToken string) error {
+	if err := as.accountRepository.Logout(ctx, accountID, accessToken); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return auth.ErrAccessTokenRevoked
+		}
 		return err
 	}
-	if account.Token == "" {
-		return nil
-	}
-	if as.cache != nil {
-		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		defer cancel()
-
-		if err := as.cache.Del(cacheCtx, as.cache.Key("account:%d", account.ID)); err != nil {
-			log.Printf("failed to del cache: %v", err)
-		}
-		if err := as.cache.Del(cacheCtx, as.cache.Key("account:%d:refresh", account.ID)); err != nil {
-			log.Printf("failed to del refresh cache: %v", err)
-		}
-		if account.RefreshToken != "" {
-			if err := as.cache.Del(cacheCtx, as.cache.Key("refresh:%s", account.RefreshToken)); err != nil {
-				log.Printf("failed to del refresh lookup: %v", err)
-			}
-		}
-	}
-	return as.accountRepository.Logout(ctx, account.ID)
+	as.invalidateAccessToken(ctx, accountID)
+	return nil
 }
 
 func (as *AccountService) UpdateAvatar(ctx context.Context, accountID uint, avatarURL string) error {
 	return as.accountRepository.UpdateAvatar(ctx, accountID, avatarURL)
-}
-
-func (as *AccountService) FindAll(ctx context.Context) ([]*Account, error) {
-	return as.accountRepository.FindAll(ctx)
 }
 
 func (as *AccountService) UpdateProfile(ctx context.Context, accountID uint, req *UpdateProfileRequest) error {
@@ -195,50 +156,17 @@ func (as *AccountService) UpdateProfile(ctx context.Context, accountID uint, req
 	return as.accountRepository.UpdateFields(ctx, accountID, updates)
 }
 
-func (as *AccountService) RefreshAccessToken(ctx context.Context, refreshToken string) (string, uint, string, error) {
-	if refreshToken == "" {
-		return "", 0, "", errors.New("refresh token is empty")
+func (as *AccountService) RefreshAccessToken(ctx context.Context, refreshToken string) (LoginResponse, error) {
+	if len(refreshToken) != auth.RefreshTokenLength {
+		return LoginResponse{}, ErrInvalidRefreshToken
 	}
-	if as.cache != nil {
-		cacheCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-		defer cancel()
-		b, err := as.cache.GetBytes(cacheCtx, as.cache.Key("refresh:%s", refreshToken))
-		if err == nil {
-			idStr := string(b)
-			id, parseErr := strconv.ParseUint(idStr, 10, 64)
-			if parseErr == nil {
-				account, err := as.FindByID(ctx, uint(id))
-				if err == nil && account != nil && account.RefreshToken == refreshToken {
-					newToken, err := auth.GenerateToken(account.ID, account.Username)
-					if err != nil {
-						return "", 0, "", err
-					}
-					if err := as.accountRepository.UpdateToken(ctx, account.ID, newToken); err != nil {
-						return "", 0, "", err
-					}
-					if err := as.cache.SetBytes(cacheCtx, as.cache.Key("account:%d", account.ID), []byte(newToken), 24*time.Hour); err != nil {
-						log.Printf("failed to set cache: %v", err)
-					}
-					return newToken, account.ID, account.Username, nil
-				}
-			}
-		}
+	account, err := as.accountRepository.refreshAccessToken(ctx, refreshToken)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return LoginResponse{}, ErrInvalidRefreshToken
 	}
-	accounts, err := as.FindAll(ctx)
 	if err != nil {
-		return "", 0, "", err
+		return LoginResponse{}, err
 	}
-	for _, acc := range accounts {
-		if acc.RefreshToken == refreshToken {
-			newToken, err := auth.GenerateToken(acc.ID, acc.Username)
-			if err != nil {
-				return "", 0, "", err
-			}
-			if err := as.accountRepository.UpdateToken(ctx, acc.ID, newToken); err != nil {
-				return "", 0, "", err
-			}
-			return newToken, acc.ID, acc.Username, nil
-		}
-	}
-	return "", 0, "", errors.New("invalid refresh token")
+	as.invalidateAccessToken(ctx, account.ID)
+	return LoginResponse{Token: account.AccessToken, AccountID: account.ID, Username: account.Username}, nil
 }

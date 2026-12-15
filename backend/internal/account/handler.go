@@ -6,11 +6,11 @@ import (
 	"net/http"
 
 	"feedsystem_video_go/internal/apierror"
+	"feedsystem_video_go/internal/auth"
 	"feedsystem_video_go/internal/storage"
 	"feedsystem_video_go/internal/upload"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 type AccountHandler struct {
@@ -48,7 +48,7 @@ func (h *AccountHandler) Rename(c *gin.Context) {
 		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
 		return
 	}
-	token, err := h.accountService.Rename(c.Request.Context(), accountID, req.NewUsername)
+	token, err := h.accountService.Rename(c.Request.Context(), accountID, c.GetString("accessToken"), req.NewUsername)
 	if err != nil {
 		if errors.Is(err, ErrNewUsernameRequired) {
 			c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
@@ -58,8 +58,8 @@ func (h *AccountHandler) Rename(c *gin.Context) {
 			c.JSON(409, gin.H{"error": err.Error()})
 			return
 		}
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			c.JSON(404, gin.H{"error": "account not found"})
+		if errors.Is(err, auth.ErrAccessTokenRevoked) {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 			return
 		}
 		c.JSON(500, gin.H{"error": err.Error()})
@@ -115,17 +115,12 @@ func (h *AccountHandler) Login(c *gin.Context) {
 		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
 		return
 	}
-	account, err := h.accountService.FindByUsername(c.Request.Context(), req.Username)
+	session, err := h.accountService.Login(c.Request.Context(), req.Username, req.Password)
 	if err != nil {
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
-	accessToken, refreshToken, err := h.accountService.Login(c.Request.Context(), req.Username, req.Password)
-	if err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(200, LoginResponse{Token: accessToken, RefreshToken: refreshToken, AccountID: account.ID, Username: account.Username})
+	c.JSON(200, session)
 }
 
 func (h *AccountHandler) Logout(c *gin.Context) {
@@ -134,7 +129,11 @@ func (h *AccountHandler) Logout(c *gin.Context) {
 		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
 		return
 	}
-	if err := h.accountService.Logout(c.Request.Context(), accountID); err != nil {
+	if err := h.accountService.Logout(c.Request.Context(), accountID, c.GetString("accessToken")); err != nil {
+		if errors.Is(err, auth.ErrAccessTokenRevoked) {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+			return
+		}
 		c.JSON(500, gin.H{"error": err.Error()})
 		return
 	}
@@ -187,12 +186,16 @@ func (h *AccountHandler) Refresh(c *gin.Context) {
 		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
 		return
 	}
-	newToken, accountID, username, err := h.accountService.RefreshAccessToken(c.Request.Context(), req.RefreshToken)
+	session, err := h.accountService.RefreshAccessToken(c.Request.Context(), req.RefreshToken)
 	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "invalid refresh token"})
+		if errors.Is(err, ErrInvalidRefreshToken) {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
+			return
+		}
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "token refresh unavailable"})
 		return
 	}
-	c.JSON(http.StatusOK, LoginResponse{Token: newToken, AccountID: accountID, Username: username})
+	c.JSON(http.StatusOK, session)
 }
 
 func getAccountID(c *gin.Context) (uint, error) {

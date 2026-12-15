@@ -120,7 +120,7 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
 | POST | `/register` | 否 | 注册（限流 5次/时/IP） |
-| POST | `/login` | 否 | 登录，返回 access_token + refresh_token |
+| POST | `/login` | 否 | 登录，返回 Access Token（`token`）和 `refresh_token` |
 | POST | `/refresh` | 否 | 刷新 access_token（用 refresh_token） |
 | POST | `/changePassword` | 否 | 改密码（需旧密码） |
 | POST | `/findByID` | 否 | 按 ID 查用户 |
@@ -130,6 +130,8 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | POST | `/rename` | JWT | 改名 |
 | POST | `/uploadAvatar` | JWT | 上传头像到 R2 并更新个人资料（JPEG/PNG/WebP，≤10 MiB） |
 | POST | `/updateProfile` | JWT | 更新简介/头像 |
+
+每个账号在 MySQL 的 `accounts` 表中保存一组双 Token。Access Token 有效期为 15 分钟，Refresh Token 有效期为 7 天。鉴权使用 Cache Aside，Redis 的 `v1:auth:access:<account_id>` 只缓存 Access Token 的 SHA-256 摘要，最长保留 30 秒。缓存未命中时查 MySQL 并回填，Redis 不可用时直接查 MySQL。登录、刷新、改名、改密和登出都在 MySQL 提交后删除缓存。
 
 ### 视频 `/video`
 | 方法 | 路径 | 鉴权 | 说明 |

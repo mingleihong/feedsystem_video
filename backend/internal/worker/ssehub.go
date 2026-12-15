@@ -9,8 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"feedsystem_video_go/internal/auth"
-
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -73,29 +71,6 @@ func sseAccountID(c *gin.Context) (uint, bool) {
 	}
 	userID, ok := accountID.(uint)
 	return userID, ok && userID != 0
-}
-
-func (h *SSEHub) SSERequireAuth() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		token := c.Query("token")
-		if token == "" {
-			token = c.GetHeader("Authorization")
-			if len(token) > 7 && token[:7] == "Bearer " {
-				token = token[7:]
-			}
-		}
-		if token == "" {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing token"})
-			return
-		}
-		claims, err := auth.ParseToken(token)
-		if err != nil {
-			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid token"})
-			return
-		}
-		c.Set("accountID", claims.AccountID)
-		c.Next()
-	}
 }
 
 func (h *SSEHub) SSEHandler(c *gin.Context) {

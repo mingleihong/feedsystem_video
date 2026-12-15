@@ -1,13 +1,16 @@
 package account
 
+import "time"
+
 type Account struct {
-	ID           uint   `gorm:"primaryKey" json:"id"`
-	Username     string `gorm:"unique" json:"username"`
-	Password     string `json:"-"`
-	Token        string `json:"-"`
-	RefreshToken string `json:"-"`
-	AvatarURL    string `gorm:"type:varchar(512)" json:"avatar_url,omitempty"`
-	Bio          string `gorm:"type:varchar(255)" json:"bio,omitempty"`
+	ID               uint       `gorm:"primaryKey" json:"id"`
+	Username         string     `gorm:"unique" json:"username"`
+	Password         string     `json:"-"`
+	AccessToken      string     `gorm:"column:token" json:"-"`
+	RefreshToken     string     `gorm:"size:64;index" json:"-"`
+	RefreshExpiresAt *time.Time `json:"-"`
+	AvatarURL        string     `gorm:"type:varchar(512)" json:"avatar_url,omitempty"`
+	Bio              string     `gorm:"type:varchar(255)" json:"bio,omitempty"`
 }
 
 type CreateAccountRequest struct {
