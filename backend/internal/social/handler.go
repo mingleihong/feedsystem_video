@@ -126,14 +126,3 @@ func (h *SocialHandler) GetAllVloggers(c *gin.Context) {
 	vloggerCount, _ := h.service.CountVloggers(c.Request.Context(), followerID)
 	c.JSON(http.StatusOK, GetAllVloggersResponse{Vloggers: vloggers, VloggerCount: vloggerCount})
 }
-
-func (h *SocialHandler) GetCounts(c *gin.Context) {
-	accountID, err := jwt.GetAccountID(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-		return
-	}
-	followerCount, _ := h.service.CountFollowers(c.Request.Context(), accountID)
-	vloggerCount, _ := h.service.CountVloggers(c.Request.Context(), accountID)
-	c.JSON(http.StatusOK, SocialCounts{FollowerCount: followerCount, VloggerCount: vloggerCount})
-}

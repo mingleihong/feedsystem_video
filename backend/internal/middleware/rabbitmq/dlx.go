@@ -38,20 +38,3 @@ func DeclareDLX(ch *amqp.Channel, queueName string) error {
 	log.Printf("DLX ready: exchange=%s queue=%s", DLXExchange, dlxQueue)
 	return nil
 }
-
-// GetRetryCount 从 AMQP x-death header 中提取当前消息已被重试的次数
-func GetRetryCount(d amqp.Delivery) int {
-	deaths, ok := d.Headers["x-death"].([]interface{})
-	if !ok || len(deaths) == 0 {
-		return 0
-	}
-	death, ok := deaths[0].(amqp.Table)
-	if !ok {
-		return 0
-	}
-	count, ok := death["count"].(int64)
-	if !ok {
-		return 0
-	}
-	return int(count)
-}

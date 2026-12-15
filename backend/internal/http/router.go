@@ -42,7 +42,7 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 	// account
 	accountRepository := account.NewAccountRepository(db)
 	accountService := account.NewAccountService(accountRepository, cache)
-	accountHandler := account.NewAccountHandler(accountService, r2)
+	accountHandler := account.NewAccountHandler(accountService)
 	requireAuth := jwt.JWTAuth(accountService)
 	accountGroup := r.Group("/account")
 	{
@@ -50,7 +50,6 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 		accountGroup.POST("/login", loginLimiter, accountHandler.Login)
 		accountGroup.POST("/changePassword", accountHandler.ChangePassword)
 		accountGroup.POST("/findByID", accountHandler.FindByID)
-		accountGroup.POST("/findByUsername", accountHandler.FindByUsername)
 		accountGroup.POST("/refresh", accountHandler.Refresh)
 	}
 	protectedAccountGroup := accountGroup.Group("")
@@ -58,8 +57,6 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 	{
 		protectedAccountGroup.POST("/logout", accountHandler.Logout)
 		protectedAccountGroup.POST("/rename", accountHandler.Rename)
-		protectedAccountGroup.POST("/uploadAvatar", accountHandler.UploadAvatar)
-		protectedAccountGroup.POST("/updateProfile", accountHandler.UpdateProfile)
 	}
 	// video
 	videoRepository := video.NewVideoRepository(db)
@@ -68,8 +65,8 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 		log.Printf("PopularityMQ init failed (mq disabled): %v", err)
 		popularityMQ = nil
 	}
-	videoService := video.NewVideoService(videoRepository, cache, popularityMQ)
-	videoHandler := video.NewVideoHandler(videoService, accountService, r2)
+	videoService := video.NewVideoService(videoRepository, cache)
+	videoHandler := video.NewVideoHandler(videoService, r2)
 	chunkHandler := video.NewChunkUploadHandler(cache, r2)
 	videoGroup := r.Group("/video")
 	{
@@ -139,35 +136,7 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 		protectedSocialGroup.POST("/unfollow", socialLimiter, socialHandler.Unfollow)
 		protectedSocialGroup.POST("/getAllFollowers", socialHandler.GetAllFollowers)
 		protectedSocialGroup.POST("/getAllVloggers", socialHandler.GetAllVloggers)
-		protectedSocialGroup.POST("/getCounts", socialHandler.GetCounts)
 	}
-
-	accountGroup.POST("/getProfile", func(c *gin.Context) {
-		var req account.GetProfileRequest
-		if err := c.ShouldBindJSON(&req); err != nil {
-			c.JSON(400, gin.H{"error": err.Error()})
-			return
-		}
-		if req.AccountID == 0 {
-			c.JSON(400, gin.H{"error": "account_id is required"})
-			return
-		}
-		acc, err := accountService.FindByID(c.Request.Context(), req.AccountID)
-		if err != nil {
-			c.JSON(500, gin.H{"error": err.Error()})
-			return
-		}
-		videoCount, _ := videoRepository.CountByAuthor(c.Request.Context(), req.AccountID)
-		totalLikes, _ := videoRepository.TotalLikesByAuthor(c.Request.Context(), req.AccountID)
-		followerCount, _ := socialRepository.CountFollowers(c.Request.Context(), req.AccountID)
-		vloggerCount, _ := socialRepository.CountVloggers(c.Request.Context(), req.AccountID)
-
-		c.JSON(200, account.GetProfileResponse{
-			Account:    account.FindByIDResponse{ID: acc.ID, Username: acc.Username, AvatarURL: acc.AvatarURL, Bio: acc.Bio},
-			VideoCount: videoCount, TotalLikes: totalLikes,
-			FollowerCount: followerCount, VloggerCount: vloggerCount,
-		})
-	})
 	// feed
 	feedRepository := feed.NewFeedRepository(db)
 	feedService := feed.NewFeedService(feedRepository, likeRepository, cache)
@@ -178,7 +147,6 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 		feedGroup.POST("/listLatest", feedHandler.ListLatest)
 		feedGroup.POST("/listLikesCount", feedHandler.ListLikesCount)
 		feedGroup.POST("/listByPopularity", feedHandler.ListByPopularity)
-		feedGroup.POST("/listByTag", feedHandler.ListByTag)
 	}
 	protectedFeedGroup := r.Group("/feed")
 	protectedFeedGroup.Use(requireAuth)

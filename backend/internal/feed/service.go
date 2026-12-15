@@ -25,10 +25,6 @@ type FeedService struct {
 	requestGroup singleflight.Group
 }
 
-type CachedFeedData struct {
-	PublicVideos []video.Video `json:"public_videos"`
-}
-
 func NewFeedService(repo *FeedRepository, likeRepo *video.LikeRepository, rediscache *rediscache.Client) *FeedService {
 	return &FeedService{repo: repo, likeRepo: likeRepo, rediscache: rediscache, localcache: cache.New(3*time.Second, 5*time.Second), cacheTTL: 24 * time.Hour}
 }
@@ -566,12 +562,4 @@ func buildOrderedResult(orderedIDs []uint, dataMap map[uint]*video.Video) []*vid
 		}
 	}
 	return res
-}
-
-func (f *FeedService) ListByTag(ctx context.Context, tagName string, limit int, viewerAccountID uint) ([]FeedVideoItem, error) {
-	videos, err := f.repo.ListByTag(ctx, tagName, limit)
-	if err != nil {
-		return nil, err
-	}
-	return f.buildFeedVideos(ctx, videos, viewerAccountID)
 }

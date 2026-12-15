@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useAuthStore } from '../stores/auth'
+import { useNotificationStore } from '../stores/notification'
 import { useSocialStore } from '../stores/social'
 import AppIcon from './AppIcon.vue'
 import Toaster from './Toaster.vue'
@@ -11,6 +12,7 @@ import UserAvatar from './UserAvatar.vue'
 defineProps<{ full?: boolean }>()
 
 const auth = useAuthStore()
+const notifications = useNotificationStore()
 const social = useSocialStore()
 const router = useRouter()
 const route = useRoute()
@@ -90,6 +92,13 @@ function clearSearch() {
 
       <div class="top-actions">
         <RouterLink class="publish-link" to="/video"><AppIcon name="plus" :size="18" />发布视频</RouterLink>
+        <RouterLink
+          v-if="auth.isLoggedIn" class="notification-link" to="/notifications" title="通知"
+          :aria-label="notifications.unreadCount ? `通知，${notifications.unreadCount} 条未读` : '通知'"
+        >
+          <AppIcon name="bell" :size="22" />
+          <span v-if="notifications.unreadCount" class="notification-badge" aria-hidden="true">{{ notifications.unreadCount > 99 ? '99+' : notifications.unreadCount }}</span>
+        </RouterLink>
         <RouterLink v-if="auth.isLoggedIn" class="top-profile" to="/account" aria-label="我的主页">
           <UserAvatar :username="username" :id="accountId" :size="34" />
         </RouterLink>
@@ -199,6 +208,22 @@ function clearSearch() {
 .submit-search { margin: 2px; padding: 0 12px; border: 0; background: var(--panel-2); font-size: 13px; }
 .submit-search svg { display: none; }
 .top-actions { display: flex; align-items: center; gap: 11px; }
+.notification-link { position: relative; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; color: var(--muted); }
+.notification-link:hover, .notification-link.router-link-active { color: var(--primary); background: var(--accent-soft); }
+.notification-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 17px;
+  text-align: center;
+}
 .publish-link, .login-link { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 40px; padding: 0 14px; border-radius: 9px; font-size: 14px; font-weight: 750; white-space: nowrap; }
 .publish-link { background: var(--primary); color: var(--on-accent); }
 .publish-link:hover { background: #c9b8ff; color: var(--on-accent); }
@@ -223,6 +248,8 @@ function clearSearch() {
   .submit-search svg { display: block; }
   .login-link { border: 0; min-height: 34px; padding: 0 3px; }
   .app-content { grid-column: 1; }
+  .top-actions { gap: 5px; }
+  .notification-link { width: 34px; height: 36px; }
   .mobile-nav {
     grid-row: 3;
     display: flex;

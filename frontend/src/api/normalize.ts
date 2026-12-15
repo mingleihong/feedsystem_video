@@ -18,7 +18,7 @@ function normalizeAuthor(value: FeedAuthor | null | undefined): FeedAuthor {
   }
 }
 
-export function normalizeFeedVideoItem(value: FeedVideoItem): FeedVideoItem {
+function normalizeFeedVideoItem(value: FeedVideoItem): FeedVideoItem {
   return {
     ...value,
     author: normalizeAuthor(value.author),

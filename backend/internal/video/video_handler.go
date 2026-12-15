@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"feedsystem_video_go/internal/account"
 	"feedsystem_video_go/internal/apierror"
 	"feedsystem_video_go/internal/middleware/jwt"
 	"feedsystem_video_go/internal/storage"
@@ -15,13 +14,12 @@ import (
 )
 
 type VideoHandler struct {
-	service        *VideoService
-	accountService *account.AccountService
-	storage        *storage.R2
+	service *VideoService
+	storage *storage.R2
 }
 
-func NewVideoHandler(service *VideoService, accountService *account.AccountService, r2 *storage.R2) *VideoHandler {
-	return &VideoHandler{service: service, accountService: accountService, storage: r2}
+func NewVideoHandler(service *VideoService, r2 *storage.R2) *VideoHandler {
+	return &VideoHandler{service: service, storage: r2}
 }
 
 func (vh *VideoHandler) PublishVideo(c *gin.Context) {
@@ -80,24 +78,6 @@ func (vh *VideoHandler) UploadCover(c *gin.Context) {
 	})
 }
 
-func (vh *VideoHandler) DeleteVideo(c *gin.Context) {
-	var req DeleteVideoRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
-		return
-	}
-	authorId, err := jwt.GetAccountID(c)
-	if err != nil {
-		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
-		return
-	}
-	if err := vh.service.Delete(c.Request.Context(), req.ID, authorId); err != nil {
-		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(200, gin.H{"message": "video deleted"})
-}
-
 func (vh *VideoHandler) ListByAuthorID(c *gin.Context) {
 	var req ListByAuthorIDRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -127,17 +107,4 @@ func (vh *VideoHandler) GetDetail(c *gin.Context) {
 		return
 	}
 	c.JSON(200, video)
-}
-
-func (vh *VideoHandler) UpdateLikesCount(c *gin.Context) {
-	var req UpdateLikesCountRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
-		return
-	}
-	if err := vh.service.UpdateLikesCount(c.Request.Context(), req.ID, req.LikesCount); err != nil {
-		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(200, gin.H{"message": "likes count updated"})
 }

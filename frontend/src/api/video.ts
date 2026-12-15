@@ -6,7 +6,7 @@ export function publishVideo(input: { title: string; description: string; play_u
   return postJson<Video>('/video/publish', input, { authRequired: true })
 }
 
-export type UploadResponse = { url: string; play_url?: string; cover_url?: string }
+type UploadResponse = { url: string; play_url?: string; cover_url?: string }
 
 export function uploadCover(file: File) {
   const fd = new FormData()

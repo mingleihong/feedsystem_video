@@ -22,21 +22,12 @@ type PublishVideoRequest struct {
 	CoverURL    string `json:"cover_url"`
 }
 
-type DeleteVideoRequest struct {
-	ID uint `json:"id"`
-}
-
 type ListByAuthorIDRequest struct {
 	AuthorID uint `json:"author_id"`
 }
 
 type GetDetailRequest struct {
 	ID uint `json:"id"`
-}
-
-type UpdateLikesCountRequest struct {
-	ID         uint  `json:"id"`
-	LikesCount int64 `json:"likes_count"`
 }
 
 type OutboxMsg struct {

@@ -20,6 +20,11 @@ type Notification struct {
 	EventID     *string   `gorm:"size:64;uniqueIndex" json:"-"`
 }
 
+type ListItem struct {
+	Notification
+	SenderUsername string `json:"sender_username,omitempty"`
+}
+
 type Repository struct {
 	db *gorm.DB
 }
@@ -39,10 +44,12 @@ func (r *Repository) Create(ctx context.Context, notification *Notification) (bo
 	return result.RowsAffected > 0, result.Error
 }
 
-func (r *Repository) List(ctx context.Context, recipientID uint) ([]Notification, error) {
-	notifications := make([]Notification, 0)
+func (r *Repository) List(ctx context.Context, recipientID uint) ([]ListItem, error) {
+	notifications := make([]ListItem, 0)
 	err := r.forRecipient(ctx, recipientID).
-		Order("created_at desc, id desc").
+		Select("notifications.*, COALESCE(accounts.username, '') AS sender_username").
+		Joins("LEFT JOIN accounts ON accounts.id = notifications.sender_id").
+		Order("notifications.created_at DESC, notifications.id DESC").
 		Limit(50).
 		Find(&notifications).Error
 	return notifications, err

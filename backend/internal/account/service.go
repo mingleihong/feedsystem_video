@@ -3,7 +3,6 @@ package account
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 
 	"feedsystem_video_go/internal/auth"
@@ -136,24 +135,6 @@ func (as *AccountService) Logout(ctx context.Context, accountID uint, accessToke
 	}
 	as.invalidateAccessToken(ctx, accountID)
 	return nil
-}
-
-func (as *AccountService) UpdateAvatar(ctx context.Context, accountID uint, avatarURL string) error {
-	return as.accountRepository.UpdateAvatar(ctx, accountID, avatarURL)
-}
-
-func (as *AccountService) UpdateProfile(ctx context.Context, accountID uint, req *UpdateProfileRequest) error {
-	updates := map[string]interface{}{}
-	if req.Bio != "" {
-		updates["bio"] = strings.TrimSpace(req.Bio)
-	}
-	if req.AvatarURL != "" {
-		updates["avatar_url"] = strings.TrimSpace(req.AvatarURL)
-	}
-	if len(updates) == 0 {
-		return errors.New("nothing to update")
-	}
-	return as.accountRepository.UpdateFields(ctx, accountID, updates)
 }
 
 func (as *AccountService) RefreshAccessToken(ctx context.Context, refreshToken string) (LoginResponse, error) {

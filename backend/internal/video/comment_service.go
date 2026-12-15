@@ -6,6 +6,7 @@ import (
 	"feedsystem_video_go/internal/apierror"
 	"feedsystem_video_go/internal/middleware/rabbitmq"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
+	"feedsystem_video_go/internal/notification"
 	"log"
 	"regexp"
 	"strings"
@@ -127,6 +128,7 @@ func (s *CommentService) notifyMentions(ctx context.Context, comment *Comment) {
 	if len(matches) == 0 {
 		return
 	}
+	notifications := notification.NewRepository(s.repo.db)
 	seen := make(map[string]bool)
 	for _, m := range matches {
 		username := m[1]
@@ -138,21 +140,22 @@ func (s *CommentService) notifyMentions(ctx context.Context, comment *Comment) {
 		if err := s.repo.db.WithContext(ctx).Table("accounts").Where("username = ?", username).Select("id").Scan(&accID).Error; err != nil || accID == 0 {
 			continue
 		}
-		notif := struct {
-			RecipientID uint
-			SenderID    uint
-			Type        string
-			TargetID    uint
-			Content     string
-		}{
+		notif := notification.Notification{
 			RecipientID: accID,
 			SenderID:    comment.AuthorID,
 			Type:        "mention",
 			TargetID:    comment.VideoID,
 			Content:     comment.Username + " 在评论中提到了你",
 		}
-		if err := s.repo.db.WithContext(ctx).Table("notifications").Create(&notif).Error; err != nil {
+		created, err := notifications.Create(ctx, &notif)
+		if err != nil {
 			log.Printf("create mention notification failed: %v", err)
+			continue
+		}
+		if created && s.cache != nil {
+			if err := notification.NewBroadcast(s.cache).Publish(ctx, notif); err != nil {
+				log.Printf("broadcast mention notification %d: %v", notif.ID, err)
+			}
 		}
 	}
 }

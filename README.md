@@ -10,14 +10,14 @@
 
 | 模块 | 功能 |
 |------|------|
-| 账号 | 注册、登录、Refresh Token、改名、改密、登出、头像上传、个人简介、主页统计 |
+| 账号 | 注册、登录、Refresh Token、改名、改密、登出、用户资料查看 |
 | 视频 | R2 分片直传（5 MiB）、断点续传、封面上传、发布、作者作品、详情缓存、#话题标签 |
 | 点赞 | 点赞、取消点赞、是否已赞、已赞列表、RabbitMQ 异步落库、热度更新、SSE 通知 |
 | 评论 | 发布、删除、列表、@username 提及通知、RabbitMQ 异步落库、热度更新 |
 | 关注 | 关注、取关、粉丝列表、关注列表、粉丝/关注计数、SSE 通知 |
-| Feed | 推荐流、关注流、点赞榜、热榜、话题流、冷热分离、游标分页、短视频沉浸播放 |
+| Feed | 推荐流、关注流、点赞榜、热榜、冷热分离、游标分页、短视频沉浸播放 |
 | 私信 | 发送私信、按对端用户查看最近 50 条会话 |
-| 通知 | 点赞/评论/关注事件通知、提及通知、SSE 实时推送、通知列表、未读计数、已读标记 |
+| 通知 | 点赞、评论、关注和提及通知，支持 SSE 实时推送、未读角标、最近通知和已读标记 |
 | 工程 | Docker Compose、`start.sh`、API/Worker 拆分运行、限流、pprof、健康检查 |
 
 ## Docker Compose 一键启动
@@ -124,12 +124,8 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | POST | `/refresh` | 否 | 刷新 access_token（用 refresh_token） |
 | POST | `/changePassword` | 否 | 改密码（需旧密码） |
 | POST | `/findByID` | 否 | 按 ID 查用户 |
-| POST | `/findByUsername` | 否 | 按用户名查 |
-| POST | `/getProfile` | 否 | 用户主页（视频数/获赞/粉丝数） |
 | POST | `/logout` | JWT | 登出（同时失效双 token） |
 | POST | `/rename` | JWT | 改名 |
-| POST | `/uploadAvatar` | JWT | 上传头像到 R2 并更新个人资料（JPEG/PNG/WebP，≤10 MiB） |
-| POST | `/updateProfile` | JWT | 更新简介/头像 |
 
 每个账号在 MySQL 的 `accounts` 表中保存一组双 Token。Access Token 有效期为 15 分钟，Refresh Token 有效期为 7 天。鉴权使用 Cache Aside，Redis 的 `v1:auth:access:<account_id>` 只缓存 Access Token 的 SHA-256 摘要，最长保留 30 秒。缓存未命中时查 MySQL 并回填，Redis 不可用时直接查 MySQL。登录、刷新、改名、改密和登出都在 MySQL 提交后删除缓存。
 
@@ -166,7 +162,6 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | POST | `/unfollow` | JWT | 取关 |
 | POST | `/getAllFollowers` | JWT | 粉丝列表（含粉丝数） |
 | POST | `/getAllVloggers` | JWT | 关注列表（含关注数） |
-| POST | `/getCounts` | JWT | 粉丝/关注计数 |
 
 ### Feed `/feed`
 | 方法 | 路径 | 鉴权 | 说明 |
@@ -175,15 +170,14 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | POST | `/listLikesCount` | 软鉴权 | 点赞排行（复合游标） |
 | POST | `/listByPopularity` | 软鉴权 | 热度榜（快照分页） |
 | POST | `/listByFollowing` | JWT | 关注流 |
-| POST | `/listByTag` | 软鉴权 | 按 #话题 浏览 |
 
 ### 通知 `/notification`
 | 方法 | 路径 | 鉴权 | 说明 |
 |------|------|------|------|
 | GET | `/stream?token=<access_token>` | 是 | SSE 实时推送，也支持 `Authorization: Bearer <token>` |
-| POST | `/list` | 是 | 最近 50 条通知 |
-| POST | `/markRead` | 是 | 标记已读；传 `id` 标记单条，省略 `id` 标记全部 |
-| POST | `/unreadCount` | 是 | 未读计数 |
+| POST | `/list` | 是 | 最近 50 条通知，包含发送者用户名 |
+| POST | `/markRead` | 是 | 传 `id` 标记单条已读，省略 `id` 标记全部已读 |
+| POST | `/unreadCount` | 是 | 当前账号的未读通知数 |
 
 ### 私信 `/message`
 | 方法 | 路径 | 鉴权 | 说明 |
@@ -208,7 +202,7 @@ GitHub Actions 配置位于 `.github/workflows/ci.yml`，在 Pull Request 以及
 | `RABBITMQ_USER` / `RABBITMQ_PASS` | `admin` / `password123` | RabbitMQ 账号 |
 | `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` | — | 对目标存储桶有对象读写权限的 R2 S3 凭据 |
 | `R2_BUCKET` / `R2_ENDPOINT` | — | 存储桶名称和账户的 HTTPS S3 API endpoint |
-| `R2_PUBLIC_URL` | — | 视频、封面和头像共用的公开访问地址，支持 HTTPS URL 或主机名 |
+| `R2_PUBLIC_URL` | — | 视频和封面的公开访问地址，支持 HTTPS URL 或主机名 |
 
 将 `.env.example` 复制为与 `docker-compose.yml` 同级的 `.env`。从 `backend/` 本地启动 API 或 Worker 时也读取这份文件。进程已有的环境变量优先于 `.env`，环境变量再覆盖 YAML 配置。
 
@@ -216,7 +210,7 @@ R2 对应 YAML 的 `r2` 节，字段为 `endpoint`、`bucket`、`access_key_id`�
 
 ### R2 图片上传
 
-头像和封面沿用 multipart 表单的 `file` 字段。后端校验图片类型和大小，然后将文件写入同一个 R2 存储桶。头像上传会将 `avatar_url` 保存到个人资料，封面上传返回 `url` 和 `cover_url`，供发布视频时使用。
+封面上传使用 multipart 表单的 `file` 字段。后端校验图片类型和大小，将文件写入 R2 存储桶，并返回 `url` 和 `cover_url`，供发布视频时使用。
 
 ### R2 视频上传
 
@@ -241,6 +235,6 @@ Redis 保存上传会话 24 小时。同一账号重新选择同一文件可以�
 
 - `GET /healthz` 返回后端健康状态。
 - 本地配置默认开启 pprof：API `localhost:6060`，Worker `localhost:6061`。
-- 头像、封面和视频存放在同一个 R2 存储桶，公开访问地址由 `R2_PUBLIC_URL` 提供。
+- 封面和视频存放在同一个 R2 存储桶，公开访问地址由 `R2_PUBLIC_URL` 提供。
 - Redis 用于 Token 缓存、视频实体缓存、Feed 时间线、热榜窗口、分片上传会话。
 - RabbitMQ Topic Exchange 覆盖点赞、评论、关注、热度、视频时间线事件，并配置 DLX。

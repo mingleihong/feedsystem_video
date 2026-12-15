@@ -2,24 +2,20 @@ package account
 
 import (
 	"errors"
-	"fmt"
 	"net/http"
 
 	"feedsystem_video_go/internal/apierror"
 	"feedsystem_video_go/internal/auth"
-	"feedsystem_video_go/internal/storage"
-	"feedsystem_video_go/internal/upload"
 
 	"github.com/gin-gonic/gin"
 )
 
 type AccountHandler struct {
 	accountService *AccountService
-	storage        *storage.R2
 }
 
-func NewAccountHandler(accountService *AccountService, r2 *storage.R2) *AccountHandler {
-	return &AccountHandler{accountService: accountService, storage: r2}
+func NewAccountHandler(accountService *AccountService) *AccountHandler {
+	return &AccountHandler{accountService: accountService}
 }
 func (h *AccountHandler) CreateAccount(c *gin.Context) {
 	var req CreateAccountRequest
@@ -95,20 +91,6 @@ func (h *AccountHandler) FindByID(c *gin.Context) {
 	}
 }
 
-func (h *AccountHandler) FindByUsername(c *gin.Context) {
-	var req FindByUsernameRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
-		return
-	}
-	if account, err := h.accountService.FindByUsername(c.Request.Context(), req.Username); err != nil {
-		c.JSON(500, gin.H{"error": err.Error()})
-		return
-	} else {
-		c.JSON(200, account)
-	}
-}
-
 func (h *AccountHandler) Login(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -138,46 +120,6 @@ func (h *AccountHandler) Logout(c *gin.Context) {
 		return
 	}
 	c.JSON(200, gin.H{"message": "account logged out"})
-}
-
-func (h *AccountHandler) UploadAvatar(c *gin.Context) {
-	accountID, err := getAccountID(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-		return
-	}
-	if h.storage == nil {
-		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "R2 image storage is unavailable"})
-		return
-	}
-
-	avatarURL, ok := upload.Image(c, h.storage, fmt.Sprintf("avatars/%d", accountID))
-	if !ok {
-		return
-	}
-	if err := h.accountService.UpdateAvatar(c.Request.Context(), accountID, avatarURL); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"avatar_url": avatarURL})
-}
-
-func (h *AccountHandler) UpdateProfile(c *gin.Context) {
-	accountID, err := getAccountID(c)
-	if err != nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
-		return
-	}
-	var req UpdateProfileRequest
-	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
-		return
-	}
-	if err := h.accountService.UpdateProfile(c.Request.Context(), accountID, &req); err != nil {
-		c.JSON(apierror.ClassifyHTTPStatus(err), gin.H{"error": err.Error()})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "profile updated"})
 }
 
 func (h *AccountHandler) Refresh(c *gin.Context) {

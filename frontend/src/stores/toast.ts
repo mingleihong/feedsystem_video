@@ -1,9 +1,9 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 
-export type ToastType = 'success' | 'error' | 'info'
+type ToastType = 'success' | 'error' | 'info'
 
-export type Toast = {
+type Toast = {
   id: number
   type: ToastType
   message: string
@@ -36,5 +36,5 @@ export const useToastStore = defineStore('toast', () => {
     push('info', message)
   }
 
-  return { toasts, push, remove, success, error, info }
+  return { toasts, remove, success, error, info }
 })

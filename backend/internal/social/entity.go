@@ -30,11 +30,6 @@ type GetAllVloggersResponse struct {
 	VloggerCount int64              `json:"vlogger_count"`
 }
 
-type SocialCounts struct {
-	FollowerCount int64 `json:"follower_count"`
-	VloggerCount  int64 `json:"vlogger_count"`
-}
-
 type GetAllVloggersRequest struct {
 	FollowerID uint `json:"follower_id"`
 }

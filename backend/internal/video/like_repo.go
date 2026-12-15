@@ -16,16 +16,6 @@ func NewLikeRepository(db *gorm.DB) *LikeRepository {
 	return &LikeRepository{db: db}
 }
 
-func (r *LikeRepository) Like(ctx context.Context, like *Like) error {
-	return r.db.WithContext(ctx).Create(like).Error
-}
-
-func (r *LikeRepository) Unlike(ctx context.Context, like *Like) error {
-	return r.db.WithContext(ctx).
-		Where("video_id = ? AND account_id = ?", like.VideoID, like.AccountID).
-		Delete(&Like{}).Error
-}
-
 func (r *LikeRepository) LikeIgnoreDuplicate(ctx context.Context, like *Like) (created bool, err error) {
 	if like == nil || like.VideoID == 0 || like.AccountID == 0 {
 		return false, nil

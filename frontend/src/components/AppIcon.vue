@@ -2,6 +2,7 @@
 defineProps<{ name: string; size?: number }>()
 
 const paths: Record<string, string> = {
+  bell: 'M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21a2 2 0 0 0 4 0',
   play: 'M8 5.5 19 12 8 18.5z',
   pause: 'M9 5H6v14h3zM18 5h-3v14h3z',
   home: 'm3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM9 21v-7h6v7',

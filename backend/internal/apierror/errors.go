@@ -7,10 +7,7 @@ import (
 	"gorm.io/gorm"
 )
 
-var (
-	ErrUnauthorized = errors.New("unauthorized")
-	ErrValidation   = errors.New("validation error")
-)
+var ErrUnauthorized = errors.New("unauthorized")
 
 func ClassifyHTTPStatus(err error) int {
 	switch {
@@ -18,8 +15,6 @@ func ClassifyHTTPStatus(err error) int {
 		return http.StatusOK
 	case errors.Is(err, ErrUnauthorized):
 		return http.StatusUnauthorized
-	case errors.Is(err, ErrValidation):
-		return http.StatusBadRequest
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		return http.StatusNotFound
 	default:

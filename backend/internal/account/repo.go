@@ -110,11 +110,3 @@ func (ar *AccountRepository) readAccessToken(ctx context.Context, id uint) (stri
 	err := ar.db.WithContext(ctx).Select("token").Take(&account, id).Error
 	return account.AccessToken, err
 }
-
-func (ar *AccountRepository) UpdateAvatar(ctx context.Context, accountID uint, avatarURL string) error {
-	return ar.db.WithContext(ctx).Model(&Account{}).Where("id = ?", accountID).Update("avatar_url", avatarURL).Error
-}
-
-func (ar *AccountRepository) UpdateFields(ctx context.Context, id uint, updates map[string]interface{}) error {
-	return ar.db.WithContext(ctx).Model(&Account{}).Where("id = ?", id).Updates(updates).Error
-}

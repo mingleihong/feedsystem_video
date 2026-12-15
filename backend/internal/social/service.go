@@ -124,15 +124,3 @@ func (s *SocialService) CountFollowers(ctx context.Context, vloggerID uint) (int
 func (s *SocialService) CountVloggers(ctx context.Context, followerID uint) (int64, error) {
 	return s.repo.CountVloggers(ctx, followerID)
 }
-
-func (s *SocialService) IsFollowed(ctx context.Context, social *Social) (bool, error) {
-	_, err := s.accountrepo.FindByID(ctx, social.FollowerID)
-	if err != nil {
-		return false, err
-	}
-	_, err = s.accountrepo.FindByID(ctx, social.VloggerID)
-	if err != nil {
-		return false, err
-	}
-	return s.repo.IsFollowed(ctx, social)
-}
