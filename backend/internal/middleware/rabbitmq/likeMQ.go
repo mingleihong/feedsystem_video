@@ -41,6 +41,10 @@ func NewLikeMQ(base *RabbitMQ) (*LikeMQ, error) {
 		ch.Close()
 		return nil, err
 	}
+	if err := likeNotification.declare(ch); err != nil {
+		ch.Close()
+		return nil, err
+	}
 	return &LikeMQ{ch: ch}, nil
 }
 

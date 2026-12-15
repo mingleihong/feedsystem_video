@@ -44,6 +44,10 @@ func NewCommentMQ(base *RabbitMQ) (*CommentMQ, error) {
 		ch.Close()
 		return nil, err
 	}
+	if err := commentNotification.declare(ch); err != nil {
+		ch.Close()
+		return nil, err
+	}
 	return &CommentMQ{ch: ch}, nil
 }
 

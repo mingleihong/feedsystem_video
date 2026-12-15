@@ -2,16 +2,22 @@ package main
 
 import (
 	"context"
+	"errors"
 	"feedsystem_video_go/internal/config"
 	"feedsystem_video_go/internal/db"
 	apphttp "feedsystem_video_go/internal/http"
 	rabbitmq "feedsystem_video_go/internal/middleware/rabbitmq"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
+	"feedsystem_video_go/internal/notification"
 	"feedsystem_video_go/internal/observability"
 	"feedsystem_video_go/internal/storage"
 	"log"
+	"net"
+	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -54,19 +60,19 @@ func main() {
 	defer db.CloseDB(sqlDB)
 
 	// 连接 Redis (可选，用于缓存)
-	cache, err := rediscache.NewFromEnv(&cfg.Redis)
+	redisClient, err := rediscache.NewFromEnv(&cfg.Redis)
+	var cache *rediscache.Client
 	if err != nil {
 		log.Printf("Redis config error (cache disabled): %v", err)
-		cache = nil
 	} else {
+		defer redisClient.Close()
 		pingCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		defer cancel()
-		if err := cache.Ping(pingCtx); err != nil {
+		err := redisClient.Ping(pingCtx)
+		cancel()
+		if err != nil {
 			log.Printf("Redis not available (cache disabled): %v", err)
-			_ = cache.Close()
-			cache = nil
 		} else {
-			defer cache.Close()
+			cache = redisClient
 			log.Printf("Redis connected (cache enabled)")
 		}
 	}
@@ -93,10 +99,33 @@ func main() {
 		defer pprofServer.Close()
 	}
 
-	// 设置路由
-	r := apphttp.SetRouter(sqlDB, cache, rmq, r2)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	notifications := apphttp.NewNotificationHandler(notification.NewRepository(sqlDB))
+	if redisClient != nil {
+		go notification.NewBroadcast(redisClient).Listen(ctx, notifications.Push)
+	}
+
+	server := &http.Server{
+		Addr:        ":" + strconv.Itoa(cfg.Server.Port),
+		Handler:     apphttp.SetRouter(sqlDB, cache, rmq, r2, notifications),
+		BaseContext: func(net.Listener) context.Context { return ctx },
+	}
+	serverErr := make(chan error, 1)
+	go func() {
+		serverErr <- server.ListenAndServe()
+	}()
 	log.Printf("Server is running on port %d", cfg.Server.Port)
-	if err := r.Run(":" + strconv.Itoa(cfg.Server.Port)); err != nil {
-		log.Fatalf("Failed to run server: %v", err)
+	select {
+	case err := <-serverErr:
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("Failed to run server: %v", err)
+		}
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("API shutdown: %v", err)
+		}
 	}
 }

@@ -1,7 +1,6 @@
 package http
 
 import (
-	"context"
 	"feedsystem_video_go/internal/account"
 	"feedsystem_video_go/internal/feed"
 	"feedsystem_video_go/internal/message"
@@ -12,7 +11,6 @@ import (
 	"feedsystem_video_go/internal/social"
 	"feedsystem_video_go/internal/storage"
 	"feedsystem_video_go/internal/video"
-	"feedsystem_video_go/internal/worker"
 	"log"
 	"os"
 	"time"
@@ -21,7 +19,7 @@ import (
 	"gorm.io/gorm"
 )
 
-func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2 *storage.R2) *gin.Engine {
+func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2 *storage.R2, notifications *NotificationHandler) *gin.Engine {
 	r := gin.Default()
 	var trustedProxies []string
 	if proxy := os.Getenv("TRUSTED_PROXY"); proxy != "" {
@@ -198,62 +196,7 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 		protectedMessageGroup.POST("/send", messageHandler.Send)
 		protectedMessageGroup.POST("/list", messageHandler.List)
 	}
-	//worker
-	timelineMQ, err := rabbitmq.NewTimelineMQ(rmq)
-	if err != nil {
-		log.Printf("timelineMQ init failed (mq disabled): %v", err)
-		timelineMQ = nil
-	}
-	worker.StartOutboxPoller(db, timelineMQ)
-	worker.StartConsumer(timelineMQ, "video.timeline.update.queue", cache, rmq)
-
-	// SSE notification
-	if rmq != nil {
-		if notifCh, err := rmq.NewChannel(); err == nil {
-			if err := rabbitmq.DeclareTopic(notifCh, "like.events", "notification.like", "like.like"); err != nil {
-				log.Printf("notification like topic init failed: %v", err)
-			}
-			if err := rabbitmq.DeclareTopic(notifCh, "comment.events", "notification.comment", "comment.publish"); err != nil {
-				log.Printf("notification comment topic init failed: %v", err)
-			}
-			if err := rabbitmq.DeclareTopic(notifCh, "social.events", "notification.social", "social.follow"); err != nil {
-				log.Printf("notification social topic init failed: %v", err)
-			}
-			notifCh.Close()
-		}
-	}
-	sseHub := worker.NewSSEHub(db)
-	notifGroup := r.Group("/notification")
-	notifGroup.Use(jwt.SSE(accountService))
-	sseHub.RegisterRoutes(r, notifGroup)
-
-	go func() {
-		if rmq != nil {
-			hub := sseHub
-			ctx := context.Background()
-			// 每个 notification worker 独立 Channel + 自动重连
-			for _, q := range []string{"notification.like", "notification.comment", "notification.social"} {
-				go func(queue string) {
-					for {
-						ch, err := rmq.NewChannel()
-						if err != nil {
-							log.Printf("notification-%s: 创建 Channel 失败: %v, 5秒后重试", queue, err)
-							time.Sleep(5 * time.Second)
-							continue
-						}
-						w := worker.NewNotificationWorker(ch, db, queue, hub)
-						if err := w.Run(ctx); err != nil {
-							log.Printf("notification-%s: %v, 5秒后重连...", queue, err)
-						}
-						ch.Close()
-						time.Sleep(5 * time.Second)
-					}
-				}(q)
-			}
-		} else {
-			log.Printf("Notification SSE disabled (MQ not available)")
-		}
-	}()
+	notifications.RegisterRoutes(r.Group("/notification", jwt.SSE(accountService)))
 
 	return r
 }

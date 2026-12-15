@@ -41,6 +41,10 @@ func NewSocialMQ(base *RabbitMQ) (*SocialMQ, error) {
 		ch.Close()
 		return nil, err
 	}
+	if err := followNotification.declare(ch); err != nil {
+		ch.Close()
+		return nil, err
+	}
 	return &SocialMQ{ch: ch}, nil
 }
 
