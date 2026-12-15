@@ -39,13 +39,7 @@ const videoTab = ref<VideoTab>('works')
 let myVideosReq = 0
 async function loadMyVideos() {
   const id = me.value.id
-  if (!auth.isLoggedIn || !id) {
-    myVideos.items = []
-    myVideos.error = ''
-    myVideos.loading = false
-    return
-  }
-  if (myVideos.loading) return
+  if (!auth.isLoggedIn || !id || myVideos.loading) return
 
   const req = ++myVideosReq
   myVideos.loading = true
@@ -72,15 +66,7 @@ const likedVideos = reactive({
 
 let likedVideosReq = 0
 async function loadLikedVideos() {
-  if (!auth.isLoggedIn || !me.value.id) {
-    likedVideosReq += 1
-    likedVideos.loading = false
-    likedVideos.loaded = false
-    likedVideos.error = ''
-    likedVideos.items = []
-    return
-  }
-  if (likedVideos.loading) return
+  if (!auth.isLoggedIn || !me.value.id || likedVideos.loading || likedVideos.loaded) return
 
   const req = ++likedVideosReq
   likedVideos.loading = true
@@ -93,8 +79,6 @@ async function loadLikedVideos() {
   } catch (e) {
     if (req !== likedVideosReq) return
     likedVideos.error = e instanceof ApiError ? e.message : String(e)
-    likedVideos.items = []
-    likedVideos.loaded = true
   } finally {
     if (req === likedVideosReq) likedVideos.loading = false
   }
@@ -190,33 +174,18 @@ async function goUser(id: number) {
 }
 
 watch(
-  () => auth.isLoggedIn,
-  (v) => {
-    if (!v) {
-      drawer.open = false
-      myVideosReq += 1
-      myVideos.loading = false
-      myVideos.items = []
-      myVideos.error = ''
-
-      likedVideosReq += 1
-      likedVideos.loading = false
-      likedVideos.loaded = false
-      likedVideos.items = []
-      likedVideos.error = ''
-
-      videoTab.value = 'works'
-    }
-  },
-)
-
-watch(
-  () => me.value.id,
+  () => auth.isLoggedIn ? me.value.id : 0,
   (id) => {
-    if (auth.isLoggedIn && id) {
-      void loadMyVideos()
-      if (videoTab.value === 'likes') void loadLikedVideos()
-    }
+    drawer.open = false
+    videoTab.value = 'works'
+    myVideosReq += 1
+    likedVideosReq += 1
+    Object.assign(myVideos, { loading: false, items: [], error: '' })
+    Object.assign(likedVideos, { loading: false, loaded: false, items: [], error: '' })
+
+    if (!id) return
+    void loadMyVideos()
+    void loadLikedVideos()
   },
   { immediate: true },
 )
@@ -272,7 +241,7 @@ watch(
             <div class="metric-label">作品</div>
           </button>
           <button class="metric" type="button" :class="{ active: videoTab === 'likes' }" @click="openLikedVideos">
-            <div class="metric-num">{{ likedVideos.loading ? '…' : likedVideos.loaded ? likedVideos.items.length : '—' }}</div>
+            <div class="metric-num">{{ likedVideos.loaded ? likedVideos.items.length : likedVideos.error ? '重试' : '…' }}</div>
             <div class="metric-label">点赞</div>
           </button>
           <div v-if="socialErrorHint" class="subtle" style="margin-left: 8px">社交信息加载失败：{{ socialErrorHint }}</div>
@@ -301,7 +270,10 @@ watch(
         </template>
         <template v-else>
           <div v-if="likedVideos.loading" class="hint" style="margin-top: 12px">加载中…</div>
-          <div v-else-if="likedVideos.error" class="hint bad" style="margin-top: 12px">{{ likedVideos.error }}</div>
+          <div v-else-if="likedVideos.error" class="row" style="margin-top: 12px">
+            <span class="hint bad" role="status">{{ likedVideos.error }}</span>
+            <button type="button" @click="loadLikedVideos">重试</button>
+          </div>
           <div v-else-if="likedVideos.items.length === 0" class="hint" style="margin-top: 12px">暂无点赞视频</div>
 
           <div v-else class="video-grid" style="margin-top: 12px">
