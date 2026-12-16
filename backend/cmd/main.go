@@ -6,7 +6,7 @@ import (
 	"feedsystem_video_go/internal/config"
 	"feedsystem_video_go/internal/db"
 	apphttp "feedsystem_video_go/internal/http"
-	rabbitmq "feedsystem_video_go/internal/middleware/rabbitmq"
+	"feedsystem_video_go/internal/middleware/rabbitmq"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 	"feedsystem_video_go/internal/notification"
 	"feedsystem_video_go/internal/observability"
@@ -79,13 +79,21 @@ func main() {
 	}
 
 	// 连接 RabbitMQ (可选，用于消息队列)
-	rmq, err := rabbitmq.NewRabbitMQ(&cfg.RabbitMQ)
+	var eventPublisher apphttp.EventPublisher
+	rmq, err := rabbitmq.Open(&cfg.RabbitMQ)
 	if err != nil {
-		log.Printf("RabbitMQ config error (disabled): %v", err)
-		rmq = nil
+		log.Printf("RabbitMQ disabled: %v", err)
 	} else {
-		defer rmq.Close()
-		log.Printf("RabbitMQ connected")
+		publisher, err := rmq.NewPublisher(false)
+		if err != nil {
+			_ = rmq.Close()
+			log.Printf("RabbitMQ publisher disabled: %v", err)
+		} else {
+			defer rmq.Close()
+			defer publisher.Close()
+			eventPublisher = publisher
+			log.Printf("RabbitMQ connected")
+		}
 	}
 	// Pprof
 	pprofServer, err := observability.NewPprofServer(
@@ -109,7 +117,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:        ":" + strconv.Itoa(cfg.Server.Port),
-		Handler:     apphttp.SetRouter(sqlDB, redisClient, rmq, r2, notifications),
+		Handler:     apphttp.SetRouter(sqlDB, redisClient, eventPublisher, r2, notifications),
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	serverErr := make(chan error, 1)

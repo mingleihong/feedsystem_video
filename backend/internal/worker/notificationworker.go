@@ -4,66 +4,22 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"feedsystem_video_go/internal/middleware/rabbitmq"
+	"feedsystem_video_go/internal/events"
 	"feedsystem_video_go/internal/notification"
 	"feedsystem_video_go/internal/video"
 	"log"
-	"time"
 
-	amqp "github.com/rabbitmq/amqp091-go"
 	"gorm.io/gorm"
 )
 
 type NotificationWorker struct {
-	ch        *amqp.Channel
-	queue     string
 	repo      *notification.Repository
 	videos    *video.VideoRepository
 	broadcast *notification.Broadcast
 }
 
-func NewNotificationWorker(ch *amqp.Channel, queue string, repo *notification.Repository, videos *video.VideoRepository, broadcast *notification.Broadcast) *NotificationWorker {
-	return &NotificationWorker{ch: ch, queue: queue, repo: repo, videos: videos, broadcast: broadcast}
-}
-
-func (w *NotificationWorker) Run(ctx context.Context) error {
-	deliveries, err := w.ch.ConsumeWithContext(ctx, w.queue, "", false, false, false, false, nil)
-	if err != nil {
-		return err
-	}
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case d, ok := <-deliveries:
-			if !ok {
-				return errors.New("notification deliveries channel closed")
-			}
-			if err := w.handleDelivery(ctx, d); err != nil {
-				return err
-			}
-		}
-	}
-}
-
-func (w *NotificationWorker) handleDelivery(ctx context.Context, d amqp.Delivery) error {
-	for attempt := 0; ; attempt++ {
-		err := w.process(ctx, d.RoutingKey, d.Body)
-		if err == nil {
-			return d.Ack(false)
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if attempt == rabbitmq.MaxRetryCount {
-			log.Printf("Notification %s moved to DLQ: %v", d.RoutingKey, err)
-			return d.Nack(false, false)
-		}
-		log.Printf("Notification %s attempt %d failed: %v", d.RoutingKey, attempt+1, err)
-		if !waitForRetry(ctx, time.Second<<attempt) {
-			return ctx.Err()
-		}
-	}
+func NewNotificationWorker(repo *notification.Repository, videos *video.VideoRepository, broadcast *notification.Broadcast) *NotificationWorker {
+	return &NotificationWorker{repo: repo, videos: videos, broadcast: broadcast}
 }
 
 func (w *NotificationWorker) process(ctx context.Context, routingKey string, body []byte) error {
@@ -105,22 +61,22 @@ func decodeNotification(routingKey string, body []byte) (*notification.Notificat
 	var n notification.Notification
 	var eventID string
 	switch routingKey {
-	case rabbitmq.LikeNotificationKey:
-		var event rabbitmq.LikeEvent
+	case events.LikeAdded:
+		var event events.LikeEvent
 		if err := json.Unmarshal(body, &event); err != nil {
 			return nil, err
 		}
 		eventID = event.EventID
 		n = notification.Notification{SenderID: event.UserID, TargetID: event.VideoID, Type: "like", Content: "点赞了你的视频"}
-	case rabbitmq.CommentNotificationKey:
-		var event rabbitmq.CommentEvent
+	case events.CommentPublished:
+		var event events.CommentEvent
 		if err := json.Unmarshal(body, &event); err != nil {
 			return nil, err
 		}
 		eventID = event.EventID
 		n = notification.Notification{SenderID: event.AuthorID, TargetID: event.VideoID, Type: "comment", Content: "评论了你的视频"}
-	case rabbitmq.FollowNotificationKey:
-		var event rabbitmq.SocialEvent
+	case events.FollowAdded:
+		var event events.SocialEvent
 		if err := json.Unmarshal(body, &event); err != nil {
 			return nil, err
 		}

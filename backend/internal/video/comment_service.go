@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"feedsystem_video_go/internal/apierror"
-	"feedsystem_video_go/internal/middleware/rabbitmq"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 	"feedsystem_video_go/internal/notification"
 	"log"
@@ -14,16 +13,21 @@ import (
 	"gorm.io/gorm"
 )
 
+type CommentEventPublisher interface {
+	PublishComment(ctx context.Context, username string, videoID, authorID uint, content string) error
+	DeleteComment(ctx context.Context, commentID uint) error
+}
+
 type CommentService struct {
 	repo            *CommentRepository
 	VideoRepository *VideoRepository
 	cache           *rediscache.Client
-	commentMQ       *rabbitmq.CommentMQ
-	popularityMQ    *rabbitmq.PopularityMQ
+	commentEvents   CommentEventPublisher
+	popularity      PopularityEventPublisher
 }
 
-func NewCommentService(repo *CommentRepository, videoRepo *VideoRepository, cache *rediscache.Client, commentMQ *rabbitmq.CommentMQ, popularityMQ *rabbitmq.PopularityMQ) *CommentService {
-	return &CommentService{repo: repo, VideoRepository: videoRepo, cache: cache, commentMQ: commentMQ, popularityMQ: popularityMQ}
+func NewCommentService(repo *CommentRepository, videoRepo *VideoRepository, cache *rediscache.Client, commentEvents CommentEventPublisher, popularity PopularityEventPublisher) *CommentService {
+	return &CommentService{repo: repo, VideoRepository: videoRepo, cache: cache, commentEvents: commentEvents, popularity: popularity}
 }
 
 func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
@@ -49,13 +53,13 @@ func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
 
 	mysqlEnqueued := false
 	redisEnqueued := false
-	if s.commentMQ != nil {
-		if err := s.commentMQ.Publish(ctx, comment.Username, comment.VideoID, comment.AuthorID, comment.Content); err == nil {
+	if s.commentEvents != nil {
+		if err := s.commentEvents.PublishComment(ctx, comment.Username, comment.VideoID, comment.AuthorID, comment.Content); err == nil {
 			mysqlEnqueued = true
 		}
 	}
-	if s.popularityMQ != nil {
-		if err := s.popularityMQ.Update(ctx, comment.VideoID, 1); err == nil {
+	if s.popularity != nil {
+		if err := s.popularity.UpdatePopularity(ctx, comment.VideoID, 1); err == nil {
 			redisEnqueued = true
 		}
 	}
@@ -85,7 +89,7 @@ func (s *CommentService) Publish(ctx context.Context, comment *Comment) error {
 
 	// Fallback: direct Redis update when popularity MQ publish fails.
 	if !redisEnqueued {
-		UpdatePopularityCache(ctx, s.cache, comment.VideoID, 1)
+		_ = UpdatePopularityCache(ctx, s.cache, comment.VideoID, 1)
 	}
 	s.notifyMentions(ctx, comment)
 	return nil
@@ -102,8 +106,8 @@ func (s *CommentService) Delete(ctx context.Context, commentID uint, accountID u
 	if comment.AuthorID != accountID {
 		return apierror.ErrUnauthorized
 	}
-	if s.commentMQ != nil {
-		if err := s.commentMQ.Delete(ctx, commentID); err == nil {
+	if s.commentEvents != nil {
+		if err := s.commentEvents.DeleteComment(ctx, commentID); err == nil {
 			return nil
 		}
 	}

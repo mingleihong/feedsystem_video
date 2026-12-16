@@ -37,6 +37,14 @@ Docker Compose 会读取 `.env`，缺省使用 `feedsystem-dev-secret-key`。生
 
 如果复用含有 `/static/` 媒体链接的旧库，升级前需将对应文件迁移到 R2，并更新数据库中的媒体 URL。
 
+### RabbitMQ 业务交换机升级
+
+API 和 Worker 在建立 RabbitMQ 连接时声明同一套拓扑。`app.events` 按 routing key 分发点赞、评论、关注、热度和时间线事件。业务队列和通知队列独立消费，`dlx.events` 将死信分发到各队列对应的 `.dlx` 队列。
+
+从上一版升级时，可以直接滚动更新 API 和 Worker。新版会先把现有队列绑定到 `app.events`，再启动消费或发布。旧版本在切换期间仍通过旧交换机向这些队列发布。队列名、routing key 和队列参数沿用上一版，已有积压可以继续消费。
+
+确认旧版本发布者全部下线后，可在 RabbitMQ 管理台的 **Exchanges** 页面删除旧交换机 `like.events`、`comment.events`、`social.events`、`video.popularity.events`、`video.timeline.events`。部分队列与旧交换机同名，清理时请在 **Exchanges** 页面操作。带有旧版 `#` 死信绑定或旧队列参数的部署仍适用下节。
+
 ### 迁移旧的 RabbitMQ 死信绑定
 
 使用全新 RabbitMQ 数据卷时，启动过程会直接创建精确绑定，可以跳过本节。已有部署需要在维护窗口重建业务队列，让 RabbitMQ 接受新的队列参数。先构建新镜像，暂停发布入口并让消费者处理完积压。
@@ -237,4 +245,4 @@ Redis 保存上传会话 24 小时。同一账号重新选择同一文件可以�
 - 本地配置默认开启 pprof：API `localhost:6060`，Worker `localhost:6061`。
 - 封面和视频存放在同一个 R2 存储桶，公开访问地址由 `R2_PUBLIC_URL` 提供。
 - Redis 用于 Token 缓存、视频实体缓存、Feed 时间线、热榜窗口、分片上传会话。
-- RabbitMQ Topic Exchange 覆盖点赞、评论、关注、热度、视频时间线事件，并配置 DLX。
+- RabbitMQ 使用业务交换机 `app.events` 和死信交换机 `dlx.events`。`internal/events` 定义事件，`internal/middleware/rabbitmq` 管理连接、拓扑和收发，`internal/worker` 负责处理事件。

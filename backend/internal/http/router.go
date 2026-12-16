@@ -5,7 +5,6 @@ import (
 	"feedsystem_video_go/internal/feed"
 	"feedsystem_video_go/internal/message"
 	"feedsystem_video_go/internal/middleware/jwt"
-	"feedsystem_video_go/internal/middleware/rabbitmq"
 	"feedsystem_video_go/internal/middleware/ratelimit"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 	"feedsystem_video_go/internal/social"
@@ -19,7 +18,14 @@ import (
 	"gorm.io/gorm"
 )
 
-func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2 *storage.R2, notifications *NotificationHandler) *gin.Engine {
+type EventPublisher interface {
+	video.LikeEventPublisher
+	video.CommentEventPublisher
+	video.PopularityEventPublisher
+	social.FollowEventPublisher
+}
+
+func SetRouter(db *gorm.DB, cache *rediscache.Client, publisher EventPublisher, r2 *storage.R2, notifications *NotificationHandler) *gin.Engine {
 	r := gin.Default()
 	var trustedProxies []string
 	if proxy := os.Getenv("TRUSTED_PROXY"); proxy != "" {
@@ -60,11 +66,6 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 	}
 	// video
 	videoRepository := video.NewVideoRepository(db)
-	popularityMQ, err := rabbitmq.NewPopularityMQ(rmq)
-	if err != nil {
-		log.Printf("PopularityMQ init failed (mq disabled): %v", err)
-		popularityMQ = nil
-	}
 	videoService := video.NewVideoService(videoRepository, cache)
 	videoHandler := video.NewVideoHandler(videoService, r2)
 	chunkHandler := video.NewChunkUploadHandler(cache, r2)
@@ -83,13 +84,8 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 		protectedVideoGroup.POST("/chunk/complete", chunkHandler.CompleteChunkUpload)
 	}
 	// like
-	likeMQ, err := rabbitmq.NewLikeMQ(rmq)
-	if err != nil {
-		log.Printf("LikeMQ init failed (mq disabled): %v", err)
-		likeMQ = nil
-	}
 	likeRepository := video.NewLikeRepository(db)
-	likeService := video.NewLikeService(likeRepository, videoRepository, cache, likeMQ, popularityMQ)
+	likeService := video.NewLikeService(likeRepository, videoRepository, cache, publisher, publisher)
 	likeHandler := video.NewLikeHandler(likeService)
 	likeGroup := r.Group("/like")
 	protectedLikeGroup := likeGroup.Group("")
@@ -102,12 +98,7 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 	}
 	// comment
 	commentRepository := video.NewCommentRepository(db)
-	commentMQ, err := rabbitmq.NewCommentMQ(rmq)
-	if err != nil {
-		log.Printf("CommentMQ init failed (mq disabled): %v", err)
-		commentMQ = nil
-	}
-	commentService := video.NewCommentService(commentRepository, videoRepository, cache, commentMQ, popularityMQ)
+	commentService := video.NewCommentService(commentRepository, videoRepository, cache, publisher, publisher)
 	commentHandler := video.NewCommentHandler(commentService, accountService)
 	commentGroup := r.Group("/comment")
 	{
@@ -120,13 +111,8 @@ func SetRouter(db *gorm.DB, cache *rediscache.Client, rmq *rabbitmq.RabbitMQ, r2
 		protectedCommentGroup.POST("/delete", commentLimiter, commentHandler.DeleteComment)
 	}
 	// social
-	socialMQ, err := rabbitmq.NewSocialMQ(rmq)
-	if err != nil {
-		log.Printf("SocialMQ init failed (mq disabled): %v", err)
-		socialMQ = nil
-	}
 	socialRepository := social.NewSocialRepository(db)
-	socialService := social.NewSocialService(socialRepository, accountRepository, socialMQ, cache)
+	socialService := social.NewSocialService(socialRepository, accountRepository, publisher, cache)
 	socialHandler := social.NewSocialHandler(socialService)
 	socialGroup := r.Group("/social")
 	protectedSocialGroup := socialGroup.Group("")

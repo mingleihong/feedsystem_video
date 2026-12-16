@@ -3,7 +3,6 @@ package video
 import (
 	"context"
 	"errors"
-	"feedsystem_video_go/internal/middleware/rabbitmq"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 	"time"
 
@@ -11,16 +10,25 @@ import (
 	"gorm.io/gorm"
 )
 
-type LikeService struct {
-	repo         *LikeRepository
-	VideoRepo    *VideoRepository
-	cache        *rediscache.Client
-	likeMQ       *rabbitmq.LikeMQ
-	popularityMQ *rabbitmq.PopularityMQ
+type LikeEventPublisher interface {
+	Like(ctx context.Context, userID, videoID uint) error
+	Unlike(ctx context.Context, userID, videoID uint) error
 }
 
-func NewLikeService(repo *LikeRepository, videoRepo *VideoRepository, cache *rediscache.Client, likeMQ *rabbitmq.LikeMQ, popularityMQ *rabbitmq.PopularityMQ) *LikeService {
-	return &LikeService{repo: repo, VideoRepo: videoRepo, cache: cache, likeMQ: likeMQ, popularityMQ: popularityMQ}
+type PopularityEventPublisher interface {
+	UpdatePopularity(ctx context.Context, videoID uint, change int64) error
+}
+
+type LikeService struct {
+	repo       *LikeRepository
+	VideoRepo  *VideoRepository
+	cache      *rediscache.Client
+	likeEvents LikeEventPublisher
+	popularity PopularityEventPublisher
+}
+
+func NewLikeService(repo *LikeRepository, videoRepo *VideoRepository, cache *rediscache.Client, likeEvents LikeEventPublisher, popularity PopularityEventPublisher) *LikeService {
+	return &LikeService{repo: repo, VideoRepo: videoRepo, cache: cache, likeEvents: likeEvents, popularity: popularity}
 }
 
 func isDupKey(err error) bool {
@@ -57,13 +65,13 @@ func (s *LikeService) Like(ctx context.Context, like *Like) error {
 	like.CreatedAt = time.Now()
 	mysqlEnqueued := false
 	redisEnqueued := false
-	if s.likeMQ != nil {
-		if err := s.likeMQ.Like(ctx, like.AccountID, like.VideoID); err == nil {
+	if s.likeEvents != nil {
+		if err := s.likeEvents.Like(ctx, like.AccountID, like.VideoID); err == nil {
 			mysqlEnqueued = true
 		}
 	}
-	if s.popularityMQ != nil {
-		if err := s.popularityMQ.Update(ctx, like.VideoID, 1); err == nil {
+	if s.popularity != nil {
+		if err := s.popularity.UpdatePopularity(ctx, like.VideoID, 1); err == nil {
 			redisEnqueued = true
 		}
 	}
@@ -100,7 +108,7 @@ func (s *LikeService) Like(ctx context.Context, like *Like) error {
 
 	// Fallback: direct Redis update when popularity MQ publish fails.
 	if !redisEnqueued {
-		UpdatePopularityCache(ctx, s.cache, like.VideoID, 1)
+		_ = UpdatePopularityCache(ctx, s.cache, like.VideoID, 1)
 	}
 	return nil
 }
@@ -133,13 +141,13 @@ func (s *LikeService) Unlike(ctx context.Context, like *Like) error {
 
 	mysqlEnqueued := false
 	redisEnqueued := false
-	if s.likeMQ != nil {
-		if err := s.likeMQ.Unlike(ctx, like.AccountID, like.VideoID); err == nil {
+	if s.likeEvents != nil {
+		if err := s.likeEvents.Unlike(ctx, like.AccountID, like.VideoID); err == nil {
 			mysqlEnqueued = true
 		}
 	}
-	if s.popularityMQ != nil {
-		if err := s.popularityMQ.Update(ctx, like.VideoID, -1); err == nil {
+	if s.popularity != nil {
+		if err := s.popularity.UpdatePopularity(ctx, like.VideoID, -1); err == nil {
 			redisEnqueued = true
 		}
 	}
@@ -172,7 +180,7 @@ func (s *LikeService) Unlike(ctx context.Context, like *Like) error {
 
 	// Fallback: direct Redis update when popularity MQ publish fails.
 	if !redisEnqueued {
-		UpdatePopularityCache(ctx, s.cache, like.VideoID, -1)
+		_ = UpdatePopularityCache(ctx, s.cache, like.VideoID, -1)
 	}
 	return nil
 }
