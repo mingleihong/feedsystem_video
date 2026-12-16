@@ -13,7 +13,15 @@ import (
 	redis "github.com/redis/go-redis/v9"
 )
 
-func processTimelineEvent(ctx context.Context, cache *rediscache.Client, body []byte) error {
+type TimelineWorker struct {
+	cache *rediscache.Client
+}
+
+func NewTimelineWorker(cache *rediscache.Client) *TimelineWorker {
+	return &TimelineWorker{cache: cache}
+}
+
+func (w *TimelineWorker) process(ctx context.Context, body []byte) error {
 	var event events.TimelineEvent
 	if err := json.Unmarshal(body, &event); err != nil {
 		return fmt.Errorf("%w: %v", events.ErrInvalidEvent, err)
@@ -24,12 +32,12 @@ func processTimelineEvent(ctx context.Context, cache *rediscache.Client, body []
 
 	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
-	key := cache.Key("feed:global_timeline")
-	if err := cache.ZAdd(ctx, key, redis.Z{
+	key := w.cache.Key("feed:global_timeline")
+	if err := w.cache.ZAdd(ctx, key, redis.Z{
 		Score:  float64(event.CreateTime),
 		Member: strconv.FormatUint(uint64(event.VideoID), 10),
 	}); err != nil {
 		return err
 	}
-	return cache.ZRemRangeByRank(ctx, key, 0, -1001)
+	return w.cache.ZRemRangeByRank(ctx, key, 0, -1001)
 }

@@ -18,7 +18,7 @@ func NewCommentWorker(comments *video.CommentRepository, videos *video.VideoRepo
 	return &CommentWorker{comments: comments, videos: videos}
 }
 
-func (w *CommentWorker) process(ctx context.Context, _ string, body []byte) error {
+func (w *CommentWorker) process(ctx context.Context, body []byte) error {
 	var evt events.CommentEvent
 	if err := json.Unmarshal(body, &evt); err != nil {
 		return nil

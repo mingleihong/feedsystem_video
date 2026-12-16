@@ -18,7 +18,7 @@ func NewLikeWorker(likes *video.LikeRepository, videos *video.VideoRepository) *
 	return &LikeWorker{likes: likes, videos: videos}
 }
 
-func (w *LikeWorker) process(ctx context.Context, _ string, body []byte) error {
+func (w *LikeWorker) process(ctx context.Context, body []byte) error {
 	var evt events.LikeEvent
 	if err := json.Unmarshal(body, &evt); err != nil {
 		// 解析事件失败，直接丢弃

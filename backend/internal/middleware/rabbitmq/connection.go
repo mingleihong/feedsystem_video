@@ -41,7 +41,3 @@ func Open(cfg *config.RabbitMQConfig) (*Client, error) {
 func (c *Client) Close() error {
 	return c.conn.Close()
 }
-
-func (c *Client) NotifyClose() <-chan *amqp.Error {
-	return c.conn.NotifyClose(make(chan *amqp.Error, 1))
-}

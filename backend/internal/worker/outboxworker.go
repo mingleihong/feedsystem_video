@@ -3,9 +3,13 @@ package worker
 import (
 	"context"
 	"errors"
-	"feedsystem_video_go/internal/video"
 	"fmt"
+	"log"
+	"sync"
 	"time"
+
+	"feedsystem_video_go/internal/middleware/rabbitmq"
+	"feedsystem_video_go/internal/video"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -13,6 +17,23 @@ import (
 
 type timelinePublisher interface {
 	PublishVideo(ctx context.Context, videoID uint, createTime time.Time) error
+}
+
+func runOutboxWorker(ctx context.Context, workers *sync.WaitGroup, mq *rabbitmq.Client, db *gorm.DB) {
+	defer workers.Done()
+	for ctx.Err() == nil {
+		publisher, err := mq.NewPublisher(true)
+		if err == nil {
+			err = RunOutboxPoller(ctx, db, publisher)
+			_ = publisher.Close()
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("OutboxPoller: %v", err)
+		}
+		if !waitForRetry(ctx, rabbitRetryDelay) {
+			return
+		}
+	}
 }
 
 func RunOutboxPoller(ctx context.Context, db *gorm.DB, publisher timelinePublisher) error {

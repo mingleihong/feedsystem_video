@@ -18,7 +18,7 @@ func NewSocialWorker(repo *social.SocialRepository) *SocialWorker {
 	return &SocialWorker{repo: repo}
 }
 
-func (w *SocialWorker) process(ctx context.Context, _ string, body []byte) error {
+func (w *SocialWorker) process(ctx context.Context, body []byte) error {
 	var evt events.SocialEvent
 	if err := json.Unmarshal(body, &evt); err != nil {
 		// 解析事件失败，直接丢弃

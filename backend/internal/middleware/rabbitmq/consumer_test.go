@@ -15,16 +15,17 @@ func TestConsumeSkipsOpeningChannelWhenCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	client := &Client{}
-	if err := client.Consume(ctx, "test.queue", nil, ConsumeOptions{}); !errors.Is(err, context.Canceled) {
+	stopped := make(chan error, 1)
+	client.Consume(ctx, "test.queue", nil, stopped)
+	if err := <-stopped; !errors.Is(err, context.Canceled) {
 		t.Fatalf("Consume returned %v, want context.Canceled", err)
 	}
 }
 
-func TestHandleDeliveryKeepsQueueFailurePolicies(t *testing.T) {
+func TestHandleDelivery(t *testing.T) {
 	transient := errors.New("temporary handler error")
 	tests := []struct {
 		name        string
-		options     ConsumeOptions
 		handlerErr  error
 		cancel      bool
 		wantAttempt int
@@ -32,11 +33,9 @@ func TestHandleDeliveryKeepsQueueFailurePolicies(t *testing.T) {
 		wantErr     error
 	}{
 		{name: "success", wantAttempt: 1, wantAction: "ack"},
-		{name: "business failure", options: ConsumeOptions{Retries: 1, OnFailure: Discard}, handlerErr: transient, wantAttempt: 2, wantAction: "ack"},
-		{name: "notification failure", options: ConsumeOptions{OnFailure: DeadLetter}, handlerErr: transient, wantAttempt: 1, wantAction: "dead-letter"},
-		{name: "malformed timeline", options: ConsumeOptions{Retries: 3, OnFailure: Requeue}, handlerErr: fmt.Errorf("decode: %w", events.ErrInvalidEvent), wantAttempt: 1, wantAction: "dead-letter"},
-		{name: "timeline failure", options: ConsumeOptions{OnFailure: Requeue}, handlerErr: transient, wantAttempt: 1, wantAction: "requeue", wantErr: transient},
-		{name: "shutdown", options: ConsumeOptions{OnFailure: Discard}, handlerErr: transient, cancel: true, wantAttempt: 1, wantErr: context.Canceled},
+		{name: "retry exhaustion", handlerErr: transient, wantAttempt: 4, wantAction: "dead-letter"},
+		{name: "malformed timeline", handlerErr: fmt.Errorf("decode: %w", events.ErrInvalidEvent), wantAttempt: 1, wantAction: "dead-letter"},
+		{name: "shutdown", handlerErr: transient, cancel: true, wantAttempt: 1, wantErr: context.Canceled},
 		{name: "shutdown after completing work", cancel: true, wantAttempt: 1, wantAction: "ack"},
 	}
 	for _, tt := range tests {
@@ -45,13 +44,13 @@ func TestHandleDeliveryKeepsQueueFailurePolicies(t *testing.T) {
 			defer cancel()
 			acknowledger := &recordingAcknowledger{}
 			attempts := 0
-			err := handleDelivery(ctx, "test.queue", amqp.Delivery{Acknowledger: acknowledger}, func(context.Context, string, []byte) error {
+			err := handleDelivery(ctx, "test.queue", amqp.Delivery{Acknowledger: acknowledger}, func(context.Context, []byte) error {
 				attempts++
 				if tt.cancel {
 					cancel()
 				}
 				return tt.handlerErr
-			}, tt.options)
+			})
 			if !errors.Is(err, tt.wantErr) || acknowledger.action != tt.wantAction || attempts != tt.wantAttempt {
 				t.Errorf("got (%v, %q, %d attempts), want (%v, %q, %d attempts)", err, acknowledger.action, attempts, tt.wantErr, tt.wantAction, tt.wantAttempt)
 			}

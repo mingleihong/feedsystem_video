@@ -17,7 +17,7 @@ func NewPopularityWorker(cache *rediscache.Client) *PopularityWorker {
 	return &PopularityWorker{cache: cache}
 }
 
-func (w *PopularityWorker) process(ctx context.Context, _ string, body []byte) error {
+func (w *PopularityWorker) process(ctx context.Context, body []byte) error {
 	var evt events.PopularityEvent
 	if err := json.Unmarshal(body, &evt); err != nil {
 		return nil
