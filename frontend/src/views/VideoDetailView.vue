@@ -49,7 +49,6 @@ async function loadVideo() {
     item.value = {
       ...video,
       author: { id: video.author_id, username: video.username },
-      create_time: new Date(video.create_time).getTime() / 1000,
       is_liked: false,
     }
   } catch (cause) {

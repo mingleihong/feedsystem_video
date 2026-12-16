@@ -49,7 +49,6 @@ func main() {
 	}
 
 	// 连接数据库
-	//log.Printf("Database config: %v", cfg.Database)
 	sqlDB, err := db.NewDB(cfg.Database)
 	if err != nil {
 		log.Fatalf("Failed to connect database: %v", err)
@@ -60,22 +59,17 @@ func main() {
 	defer db.CloseDB(sqlDB)
 
 	// 连接 Redis（可选）
-	redisClient, err := rediscache.NewFromEnv(&cfg.Redis)
-	if err != nil {
-		log.Printf("Redis config error (disabled): %v", err)
+	redisClient := rediscache.NewFromEnv(&cfg.Redis)
+	pingCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	pingErr := redisClient.Ping(pingCtx)
+	cancel()
+	if pingErr != nil {
+		log.Printf("Redis not available (disabled): %v", pingErr)
+		_ = redisClient.Close()
 		redisClient = nil
 	} else {
-		pingCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-		err := redisClient.Ping(pingCtx)
-		cancel()
-		if err != nil {
-			log.Printf("Redis not available (disabled): %v", err)
-			_ = redisClient.Close()
-			redisClient = nil
-		} else {
-			defer redisClient.Close()
-			log.Printf("Redis connected")
-		}
+		defer redisClient.Close()
+		log.Printf("Redis connected")
 	}
 
 	// 连接 RabbitMQ (可选，用于消息队列)

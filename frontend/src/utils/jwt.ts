@@ -1,10 +1,6 @@
 export type JwtPayload = {
   account_id?: number
   username?: string
-  exp?: number
-  iat?: number
-  nbf?: number
-  [key: string]: unknown
 }
 
 function base64UrlToBase64(input: string) {

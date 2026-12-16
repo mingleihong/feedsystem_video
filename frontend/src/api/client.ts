@@ -3,13 +3,11 @@ import { reportError } from '../utils/error-reporter'
 
 export class ApiError extends Error {
   status: number
-  payload?: unknown
 
-  constructor(message: string, status: number, payload?: unknown) {
+  constructor(message: string, status: number) {
     super(message)
     this.name = 'ApiError'
     this.status = status
-    this.payload = payload
   }
 }
 
@@ -66,7 +64,7 @@ async function request(path: string, init: RequestInit, authRequired = false): P
   }
 
   let res = await send()
-  if (res.status === 401 && path !== '/account/refresh') {
+  if (res.status === 401) {
     init.signal?.throwIfAborted()
     const newToken = await tryRefresh(token, refreshToken).catch((error: unknown) => {
       void res.body?.cancel().catch(() => {})
@@ -121,7 +119,7 @@ async function handleResponse<T>(res: Response, path: string): Promise<T> {
     const msg = data && typeof data === 'object' && (data as ApiErrorBody).error
       ? String((data as ApiErrorBody).error)
       : `请求失败 (${res.status})`
-    const apiErr = new ApiError(msg, res.status, data)
+    const apiErr = new ApiError(msg, res.status)
     reportError(apiErr, { path, status: res.status })
     throw apiErr
   }

@@ -14,24 +14,19 @@ import (
 )
 
 type Client struct {
-	rdb       *redis.Client
-	keyPrefix string
+	rdb *redis.Client
 }
 
 const defaultKeyPrefix = "v1:"
 
-func NewClient(rdb *redis.Client, keyPrefix string) *Client {
-	return &Client{rdb: rdb, keyPrefix: keyPrefix}
-}
-
-func NewFromEnv(cfg *config.RedisConfig) (*Client, error) {
+func NewFromEnv(cfg *config.RedisConfig) *Client {
 	rdb := redis.NewClient(&redis.Options{
 		Addr:                  cfg.Host + ":" + strconv.Itoa(cfg.Port),
 		Password:              cfg.Password,
 		DB:                    cfg.DB,
 		ContextTimeoutEnabled: true,
 	})
-	return &Client{rdb: rdb, keyPrefix: defaultKeyPrefix}, nil
+	return &Client{rdb: rdb}
 }
 
 func (c *Client) Close() error {
@@ -53,11 +48,11 @@ func IsMiss(err error) bool {
 }
 
 func (c *Client) Key(format string, args ...any) string {
-	prefix := ""
-	if c != nil {
-		prefix = c.keyPrefix
+	key := fmt.Sprintf(format, args...)
+	if c == nil {
+		return key
 	}
-	return prefix + fmt.Sprintf(format, args...)
+	return defaultKeyPrefix + key
 }
 
 func randToken(n int) (string, error) {

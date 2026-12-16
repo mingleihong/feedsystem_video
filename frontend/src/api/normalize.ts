@@ -26,7 +26,6 @@ function normalizeFeedVideoItem(value: FeedVideoItem): FeedVideoItem {
     description: value.description || '',
     play_url: value.play_url || '',
     cover_url: value.cover_url || '',
-    create_time: Number(value.create_time ?? 0),
     likes_count: Number(value.likes_count ?? 0),
     is_liked: Boolean(value.is_liked),
   }

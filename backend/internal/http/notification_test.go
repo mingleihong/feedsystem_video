@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"feedsystem_video_go/internal/config"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 	"feedsystem_video_go/internal/notification"
 	"net/http"
@@ -14,12 +15,11 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	redis "github.com/redis/go-redis/v9"
 )
 
 func TestNotificationBroadcastReachesEveryAPIInstance(t *testing.T) {
 	mr := miniredis.RunT(t)
-	client := rediscache.NewClient(redis.NewClient(&redis.Options{Addr: mr.Addr()}), "test:")
+	client := rediscache.NewFromEnv(&config.RedisConfig{Host: mr.Host(), Port: mr.Server().Addr().Port})
 	defer client.Close()
 	broadcast := notification.NewBroadcast(client)
 

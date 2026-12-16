@@ -6,15 +6,15 @@ import (
 	"testing"
 
 	"feedsystem_video_go/internal/auth"
+	"feedsystem_video_go/internal/config"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 )
 
 func TestAccessTokenCacheHitAndInvalidation(t *testing.T) {
 	server := miniredis.RunT(t)
-	cache := rediscache.NewClient(redis.NewClient(&redis.Options{Addr: server.Addr()}), "test:")
+	cache := rediscache.NewFromEnv(&config.RedisConfig{Host: server.Host(), Port: server.Server().Addr().Port})
 	t.Cleanup(func() { _ = cache.Close() })
 	service := NewAccountService(nil, cache)
 
@@ -22,7 +22,7 @@ func TestAccessTokenCacheHitAndInvalidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	key := "test:auth:access:42"
+	key := "v1:auth:access:42"
 	digest := sha256.Sum256([]byte(token))
 	if err := server.Set(key, string(digest[:])); err != nil {
 		t.Fatal(err)

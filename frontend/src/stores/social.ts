@@ -34,7 +34,7 @@ export const useSocialStore = defineStore('social', () => {
     return vloggers.value.some((a) => a.id === accountId)
   }
 
-  async function refreshFollowers(vloggerId?: number) {
+  async function refreshFollowers() {
     if (!auth.isLoggedIn) {
       clear()
       return
@@ -43,7 +43,7 @@ export const useSocialStore = defineStore('social', () => {
     followersLoading.value = true
     followersError.value = ''
     try {
-      const res = await socialApi.getAllFollowers(vloggerId)
+      const res = await socialApi.getAllFollowers()
       followers.value = res.followers
     } catch (e) {
       followersError.value = e instanceof ApiError ? e.message : String(e)
@@ -53,7 +53,7 @@ export const useSocialStore = defineStore('social', () => {
     }
   }
 
-  async function refreshVloggers(followerId?: number) {
+  async function refreshVloggers() {
     if (!auth.isLoggedIn) {
       clear()
       return
@@ -62,7 +62,7 @@ export const useSocialStore = defineStore('social', () => {
     vloggersLoading.value = true
     vloggersError.value = ''
     try {
-      const res = await socialApi.getAllVloggers(followerId)
+      const res = await socialApi.getAllVloggers()
       vloggers.value = res.vloggers
     } catch (e) {
       vloggersError.value = e instanceof ApiError ? e.message : String(e)
@@ -100,8 +100,6 @@ export const useSocialStore = defineStore('social', () => {
     clear,
     isFollowing,
     refreshMine,
-    refreshFollowers,
-    refreshVloggers,
     follow,
     unfollow,
   }

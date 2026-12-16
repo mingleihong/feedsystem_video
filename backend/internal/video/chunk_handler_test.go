@@ -10,12 +10,12 @@ import (
 	"strings"
 	"testing"
 
+	"feedsystem_video_go/internal/config"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 	"feedsystem_video_go/internal/storage"
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	goredis "github.com/redis/go-redis/v9"
 )
 
 const (
@@ -84,7 +84,7 @@ func testChunkHandler(t *testing.T) (*ChunkUploadHandler, *multipartStorageStub)
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	server := miniredis.RunT(t)
-	client := rediscache.NewClient(goredis.NewClient(&goredis.Options{Addr: server.Addr()}), "test:")
+	client := rediscache.NewFromEnv(&config.RedisConfig{Host: server.Host(), Port: server.Server().Addr().Port})
 	t.Cleanup(func() { _ = client.Close() })
 	r2 := &multipartStorageStub{signedSizes: make(map[int]int64)}
 	return &ChunkUploadHandler{cache: client, storage: r2}, r2

@@ -16,19 +16,19 @@ import { useAuthStore } from '../stores/auth'
 const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/', name: 'home', component: HomeView },
+    { path: '/', component: HomeView },
     { path: '/feed', redirect: '/' },
-    { path: '/hot', name: 'hot', component: HotView },
-    { path: '/video', name: 'video', component: VideoView, meta: { requiresAuth: true } },
+    { path: '/hot', component: HotView },
+    { path: '/video', component: VideoView, meta: { requiresAuth: true } },
     { path: '/video/:id', name: 'video-detail', component: VideoDetailView, props: true },
     { path: '/account', name: 'account', component: AccountView },
-    { path: '/account/register', name: 'account-register', component: RegisterView },
-    { path: '/account/change-password', name: 'account-change-password', component: ChangePasswordView },
-    { path: '/settings', name: 'settings', component: SettingsView, meta: { requiresAuth: true } },
+    { path: '/account/register', component: RegisterView },
+    { path: '/account/change-password', component: ChangePasswordView },
+    { path: '/settings', component: SettingsView, meta: { requiresAuth: true } },
     { path: '/u/:id', name: 'user-profile', component: UserProfileView, props: true },
-    { path: '/messages', name: 'message-list', component: MessageView, meta: { requiresAuth: true } },
-    { path: '/messages/:peerId', name: 'messages', component: MessageView, meta: { requiresAuth: true } },
-    { path: '/notifications', name: 'notifications', component: NotificationView, meta: { requiresAuth: true } },
+    { path: '/messages', component: MessageView, meta: { requiresAuth: true } },
+    { path: '/messages/:peerId', component: MessageView, meta: { requiresAuth: true } },
+    { path: '/notifications', component: NotificationView, meta: { requiresAuth: true } },
   ],
 })
 

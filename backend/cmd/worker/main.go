@@ -81,11 +81,7 @@ func connectDatabase(cfg config.DatabaseConfig) (*gorm.DB, error) {
 }
 
 func connectRedis(cfg *config.RedisConfig) *rediscache.Client {
-	client, err := rediscache.NewFromEnv(cfg)
-	if err != nil {
-		log.Printf("Redis config error (disabled): %v", err)
-		return nil
-	}
+	client := rediscache.NewFromEnv(cfg)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()

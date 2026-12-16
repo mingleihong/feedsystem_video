@@ -5,15 +5,15 @@ import (
 	"errors"
 	"testing"
 
+	"feedsystem_video_go/internal/config"
 	rediscache "feedsystem_video_go/internal/middleware/redis"
 
 	"github.com/alicebob/miniredis/v2"
-	redis "github.com/redis/go-redis/v9"
 )
 
 func TestUpdatePopularityCacheSkipsCanceledRequest(t *testing.T) {
 	server := miniredis.RunT(t)
-	cache := rediscache.NewClient(redis.NewClient(&redis.Options{Addr: server.Addr()}), "test:")
+	cache := rediscache.NewFromEnv(&config.RedisConfig{Host: server.Host(), Port: server.Server().Addr().Port})
 	defer cache.Close()
 	keys := []string{cache.Key("video:detail:id=%d", 42), cache.Key("video:entity:%d", 42)}
 	for _, key := range keys {
